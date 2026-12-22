@@ -45,6 +45,7 @@ import type {
   OptimisationConfig,
   GeometryConfig,
   AlgorithmsConfig,
+  NumberTheoryConfig,
   LoanConfig,
   ReactionsConfig,
   ThermoConfig,
@@ -174,6 +175,7 @@ interface AppState {
   setReactions: (patch: Partial<ReactionsConfig>) => void;
   setGeometry: (patch: Partial<GeometryConfig>) => void;
   setAlgorithms: (patch: Partial<AlgorithmsConfig>) => void;
+  setNumberTheory: (patch: Partial<NumberTheoryConfig>) => void;
   setLoan: (patch: Partial<LoanConfig>) => void;
   setThermo: (patch: Partial<ThermoConfig>) => void;
 
@@ -712,6 +714,15 @@ export const useStore = create<AppState>((set, get) => ({
       project: replaceTab(s.project, s.project.activeTabId, (t) => ({
         ...t,
         algorithms: { ...t.algorithms, ...patch },
+      })),
+      dirty: true,
+    })),
+
+  setNumberTheory: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({
+        ...t,
+        numberTheory: { ...t.numberTheory, ...patch },
       })),
       dirty: true,
     })),

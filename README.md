@@ -97,7 +97,39 @@ to a download and a file picker in Firefox and Safari.
   slider, every component value — with nothing hosted anywhere. The project
   travels in the URL *fragment*, which browsers never send to the server, so
   even a hosted copy of Manifold never receives what anyone built. A recipient
-  gets their own copy; their changes do not come back to you.
+  gets their own copy; their changes do not come back to you. It opens in new
+  tabs beside whatever they were already working on, and opening the same link
+  twice goes back to the copy they have.
+
+**Putting a scene in another page.** Add `?embed=1` before the `#` of a shared
+link and the page shows that scene with no menus or panels round it:
+
+```html
+<iframe src="https://thomas-j-fish.github.io/manifold/?embed=1#p=…"
+        title="Series circuits" loading="lazy"
+        style="width:100%;height:520px;border:0"></iframe>
+```
+
+- **Controls** opens the scene's settings, **Reset** puts the scene back, and
+  **Open in Manifold** takes it to the full app as it stands, beside the
+  reader's own work. Every scene on a page opens into the same window.
+- Nothing in this view is saved, and it never reads or changes the work a
+  reader has saved in Manifold. Refreshing the page starts it again.
+- A scene with several tabs gets a button for each. The clock appears only if
+  something in the scene moves.
+- `&controls=1` starts with the settings open.
+- The wheel scrolls the page; hold ⌘ or Ctrl, or pinch, to zoom the plot.
+- About 520 px high and at least 640 px wide suits most scenes. It works on a
+  phone, but there is little room left for the plot.
+- If the page puts a `sandbox` attribute on the frame, it needs
+  `allow-scripts allow-same-origin allow-popups`.
+- `public/_headers` forbids framing. GitHub Pages ignores that file; to host
+  the app on Netlify or Cloudflare Pages and still embed it, change
+  `frame-ancestors 'none'` there to the address of the site with the lessons.
+
+One limit, which was there before any of this: all of a browser's Manifold
+windows share one remembered session. If two are open at once with different
+work in them, the one changed last is what comes back.
 
 There is no sign-in, and that is a design decision rather than a missing
 feature. Accounts would mean a server, a database, personal data, and — since
@@ -174,6 +206,7 @@ first.
 | **Waves & Optics** | Waves on a string, a mass–spring chain, air, water or light, each with its own honest dispersion relation, run by leapfrog finite differences with fixed, free or absorbing ends and a change of medium anywhere along it — so the reflected and transmitted amplitudes come out of the integration rather than out of a formula. Diffraction from any arrangement of slits by summing the Rayleigh–Sommerfeld integral over the aperture, which gives the near field as well as the far one and a diffraction grating as readily as Young's two slits, with the pattern shown as a photograph of the screen. And ray tracing through lenses, prisms and mirrors by exact vector Snell refraction, with the lens equations printed beside it for comparison — where the rays disagree with them, the rays are right. |
 | **Signal Processing** | The spectrum of a signal you type or paste, with five window functions and the leakage each one trades for resolution. A spectrogram, where the window length is the uncertainty principle made adjustable. Butterworth and Chebyshev filters designed through the analogue prototype and the bilinear transform with tangent pre-warping, shown as poles and zeros on the z-plane beside their Bode response — build an RC low-pass in the electronics sandbox, put 1/2πRC in here, and it is the same curve. And aliasing, by undersampling a tone on purpose and reconstructing what the samples actually contain. |
 | **Geometry & Constructions** | Compass and straightedge, with the figure held together as you move it. A construction is a dependency graph, not a drawing: a free point carries coordinates and everything else — a midpoint, a circle through a point, the crossing of two circles — is a rule, so dragging a vertex takes the whole figure with it and a construction that holds in one position holds in all of them. Conic sections sampled straight from the focus-directrix definition, with the ellipse's string property and the hyperbola's difference property printed beside them as *results* rather than as the definition used to draw them. Reflections, rotations, translations and dilations applied to whole objects, so a reflected circle is a circle. And loci: drive one point along its path and watch where another one goes, found by re-evaluating the figure at every step rather than by algebra, so it works for constructions nobody anticipated. |
+| **Number Theory & Cryptography** | Integer arithmetic, done exactly — `bigint` throughout, no tolerance anywhere, every number on screen checkable with a pencil. The multiplication table of ℤ/n with the units lit and the zero divisors dimmed, the order of any element and whether it generates the whole group. Euclid as the sequence of divisions it actually is, with the rectangle tiled by squares that makes it geometry, and the same divisions read backwards for Bézout — which is where a modular inverse comes from, and therefore where RSA's private exponent comes from. The sieve animating one prime's pass at a time, with π(x) against x/ln x. Fermat's test and Miller–Rabin side by side on the same number, with the sequence of squarings shown and a count of how many bases each is fooled by — run it on 561 and watch Fermat fail to notice a composite whatever base it is given. RSA end to end on numbers small enough to follow, then broken by factoring the modulus in front of you. And the patterns: the Ulam spiral with its unexplained diagonal streaks, the quadratic residues mod p, and the divisor landscape where τ, σ and φ turn out to lie on rays. |
 | **Algorithms** | Sorting, searching and pathfinding, animated one operation at a time. Each family is a single goal with interchangeable ways of reaching it — nine ways to order an array, four to find a value in one, six to cross a map — so swapping the algorithm and watching the same goal met differently is the comparison the mode is built around. The code is on screen in Python, C, C++, Java and JavaScript, line-aligned so the executing line stays highlighted whichever you are reading; the Python is editable and is what actually runs, on a small interpreter written for the purpose because the renderer forbids `eval` outright and would not be a script host if it did. Every comparison, read, write and exchange the program makes is counted as it runs, which is what drives the animation *and* the analysis: the quoted complexity sits beside a curve fitted to measurements of that very program at eight sizes, so a bound is checked rather than asserted — and code you wrote yourself, which has no textbook analysis to quote, still gets the fit. Run quicksort on an already-sorted array and watch the exponent go from 1.1 to 2. |
 | **Loan Interest** | A debt marched month by month: the remaining capital, the interest charged each month, and what it all adds up to. Rates are piecewise, so a fixed period ending partway through is the normal case rather than an awkward one — and because the schedule is computed rather than looked up, the annuity formula's assumption of a single rate never has to hold. Interest can be paid each month, in which case the balance falls by exactly the capital payment and the rate decides the cost rather than the term; or added to the debt, in which case it compounds and a payment below the monthly interest never clears it at all — which the mode says outright rather than drawing as a slow decline. Either the payment or the term is the input and the other is the answer: fix the payment and read the term off the chart, or say fourteen years and ten months and the mode solves for the capital that needs — by bisection on the schedule itself, so a piecewise rate and a one-off overpayment are handled where no closed form inverts. Sliders for the balance, the payment and each rate, each with a typed box beside it, since fifteen percentage points across a few hundred pixels cannot be dragged to 1.09% on purpose. The term, the total interest and the jump at a rate change all update live. |
 | **Optimisation** | A linear program with its feasible region drawn and the simplex path traced across it one pivot at a time, with the shadow prices read off the final tableau and checked against the dual. Gradient descent, momentum, Nesterov, Adam and Newton on any surface you type, with the path drawn over the contours — the fastest way to understand why anyone bothered inventing momentum. And constrained optimisation, where the multiplier condition is drawn as two arrows lying on the same line rather than asserted, because the extremum is found by searching along the constraint curve and ∇f = λ∇g is then *checked*. |
@@ -319,6 +352,9 @@ src/
       signal.ts        spectra, spectrograms, filter design, sampling
       optimise.ts      two-phase simplex, descent methods, Lagrange multipliers
       geometry.ts      construction graphs, conics, transformations, loci
+      numbers.ts       exact integer arithmetic on bigint: Euclid with its
+                       steps, deterministic Miller-Rabin, factorisation,
+                       the arithmetic functions, Legendre and Jacobi, RSA
     cs/
       pylite.ts        a Python subset: tokeniser, parser, tree-walking
                        interpreter, instrumented so the same source drives

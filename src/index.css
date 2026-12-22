@@ -110,6 +110,17 @@
   .stat-grid {
     @apply grid grid-cols-2 gap-x-3 gap-y-1.5 font-mono text-xs;
   }
+
+  /* In a lesson the readings are the point, and there is much less room for
+     them. The value takes only what it needs, and a name too long for the rest
+     goes onto a second line: "Voltage acr…" twice over is not two readings. */
+  .lesson .stat-grid {
+    grid-template-columns: minmax(0, 1fr) fit-content(60%);
+  }
+
+  .lesson .stat-grid dt {
+    white-space: normal;
+  }
 }
 
 /* KaTeX inherits the panel's colour rather than its own default black. */

@@ -3,6 +3,8 @@ import {
   clearAutosave,
   decodeProject,
   encodeProject,
+  openBeside,
+  openLink,
   readAutosave,
   writeAutosave,
 } from '../src/core/share';
@@ -171,5 +173,128 @@ describe('autosave', () => {
     writeAutosave(makeProject());
     clearAutosave();
     expect(readAutosave()).toBeNull();
+  });
+});
+
+/* Following a link used to replace whatever the browser was remembering, for
+ * good. These are the promises that stopped it doing so. */
+describe('opening a link beside existing work', () => {
+  const example = (id: string) => () => EXAMPLES.find((e) => e.id === id)!.build();
+
+  const lesson = (): ProjectFile => {
+    const project = withTabs(example('rlc-ringing'), example('double-pendulum'));
+    project.meta.title = 'A lesson';
+    return project;
+  };
+
+  const homework = (): ProjectFile => {
+    const project = withTabs(() => makeTab('statistics', 'Rabbits'), () => makeTab('fitting', 'Foxes'));
+    project.meta.title = 'My homework';
+    return project;
+  };
+
+  /** What the recipient's browser really has: the project after a trip through a link or the autosave. */
+  const travelled = (project: ProjectFile): ProjectFile => deserialiseProject(JSON.stringify(project)).project;
+
+  it('keeps every tab that was there, in order, and brings the new one to the front', () => {
+    const own = homework();
+    const shared = lesson();
+    const { project, how } = openBeside(own, shared);
+
+    expect(how).toBe('added');
+    expect(project.meta.title).toBe('My homework');
+    expect(project.tabs.slice(0, 2)).toEqual(own.tabs);
+    expect(project.tabs.slice(2).map((t) => t.name)).toEqual(shared.tabs.map((t) => t.name));
+    expect(project.activeTabId).toBe(project.tabs[2].id);
+    expect(own.tabs).toHaveLength(2);
+  });
+
+  it('opens the tab the sender was looking at, not merely the first', () => {
+    const shared = lesson();
+    shared.activeTabId = shared.tabs[1].id;
+    const { project } = openBeside(homework(), shared);
+    expect(project.tabs.find((t) => t.id === project.activeTabId)?.name).toBe(shared.tabs[1].name);
+  });
+
+  it('gives the new tabs ids of their own, since a scene file always has the same ones', () => {
+    const shared = lesson();
+    const own = homework();
+    own.tabs[0].id = shared.tabs[0].id;
+    const { project } = openBeside(own, shared);
+    expect(new Set(project.tabs.map((t) => t.id)).size).toBe(4);
+    expect(project.activeTabId).toBe(project.tabs[2].id);
+  });
+
+  it('takes the place of the blank project the app starts with', () => {
+    const { project, how } = openBeside(travelled(makeProject()), lesson());
+    expect(how).toBe('alone');
+    expect(project.meta.title).toBe('A lesson');
+    expect(project.tabs).toHaveLength(2);
+    expect(openBeside(null, lesson()).how).toBe('alone');
+  });
+
+  it('does not count a renamed or edited project as blank', () => {
+    const renamed = makeProject();
+    renamed.meta.title = 'Week 1';
+    expect(openBeside(renamed, lesson()).how).toBe('added');
+
+    const edited = makeProject();
+    edited.tabs[0].expressions[0].source = 'x^3';
+    expect(openBeside(edited, lesson()).how).toBe('added');
+  });
+
+  it('goes to the copy already open when the same scene is opened again', () => {
+    const first = openBeside(homework(), travelled(lesson())).project;
+    // Watched, moved round and clicked on since, none of which makes it different work.
+    const watched = travelled(first);
+    watched.activeTabId = watched.tabs[0].id;
+    watched.tabs[2].timeline.t = 0.004;
+    watched.tabs[2].viewport.xMax += 3;
+    watched.tabs[2].circuits.selectedId = watched.tabs[2].circuits.world.elements[0].id;
+
+    const again = openBeside(watched, travelled(lesson()));
+    expect(again.how).toBe('already-open');
+    expect(again.project.tabs).toEqual(watched.tabs);
+    expect(again.project.activeTabId).toBe(watched.tabs[2].id);
+  });
+
+  it('opens the original again beside a copy that has been changed', () => {
+    const first = openBeside(homework(), travelled(lesson())).project;
+    const changed = travelled(first);
+    changed.tabs[2].circuits.world.elements[0].values = { ...changed.tabs[2].circuits.world.elements[0].values, x: 1 };
+    const again = openBeside(changed, travelled(lesson()));
+    expect(again.how).toBe('added');
+    expect(again.project.tabs).toHaveLength(5);
+    expect(again.project.tabs[4].name).toBe(`${lesson().tabs[0].name} 2`);
+    expect(again.project.tabs[2]).toEqual(changed.tabs[2]);
+  });
+});
+
+describe('the link out of a lesson', () => {
+  const base = 'https://example.org/manifold/';
+  const payloadOf = (url: string) => url.slice(url.indexOf('#p=') + 3);
+
+  it('carries every example exactly, though it leaves the defaults out', async () => {
+    for (const example of EXAMPLES) {
+      const project = withTabs(() => example.build());
+      const { project: back, warnings } = deserialiseProject(await decodeProject(payloadOf(openLink(project, base))));
+      const whole = deserialiseProject(JSON.stringify(project)).project;
+      expect(warnings, example.id).toEqual([]);
+      expect(openBeside(whole, back).how, example.id).toBe('already-open');
+      // Which is allowed to overlook how the scene was being looked at, so:
+      expect(back.tabs[0].name).toBe(whole.tabs[0].name);
+      expect(back.tabs[0].viewport, example.id).toEqual(whole.tabs[0].viewport);
+      expect(back.tabs[0].camera, example.id).toEqual(whole.tabs[0].camera);
+      expect(back.tabs[0].timeline, example.id).toEqual(whole.tabs[0].timeline);
+    }
+  });
+
+  it('starts at the app itself, not at the lesson view', () => {
+    expect(openLink(makeProject(), base).startsWith(`${base}#p=0`)).toBe(true);
+  });
+
+  it('stays a sensible length without being compressed', () => {
+    const project = withTabs(() => makeTab('graphing'), () => makeTab('circuits'), () => makeTab('waves'));
+    expect(openLink(project, base).length).toBeLessThan(12_000);
   });
 });

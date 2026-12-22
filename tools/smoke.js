@@ -821,6 +821,59 @@ function step(label) {
   }
   await page.screenshot({ path: path.join(SHOT_DIR, '26-algorithms.png') });
 
+  /* ---- number theory.
+   *
+   * The library is tested against theorems; what the app has to show is that
+   * the five views agree with each other and with the arithmetic. The RSA
+   * check is the one that matters: every intermediate on screen is a number
+   * anybody can verify, so if the panel and the library ever diverge this is
+   * where it shows. */
+  step('Number theory');
+  await selectMode(page, 'number-theory');
+  await page.waitForTimeout(1500);
+
+  {
+    const text = await page.locator('body').innerText();
+    // Opens on ℤ/12: four units, no primitive roots, λ = 2.
+    check('the modular table reports φ(12) = 4', /φ\(n\) — units\s+4/.test(text), text.slice(0, 300));
+    check('and says the group is not cyclic', /none — this group is not cyclic/.test(text));
+    const content = await canvasHasContent(page);
+    check('the table is drawn', content.ok, content.reason);
+
+    await page.click('button[role="tab"]:text-is("Euclid")');
+    await page.waitForTimeout(900);
+    const euclid = await page.locator('body').innerText();
+    // gcd(1071, 462) = 21, three divisions, and Bézout with x = −3, y = 7.
+    check('Euclid gets gcd(1071, 462) = 21 in three divisions', /gcd\(a, b\)\s+21/.test(euclid) && /Divisions\s+3/.test(euclid), euclid.slice(0, 260));
+    check('and shows a Bézout identity that balances', /1071·\(-3\) \+ 462·\(7\) = 21/.test(euclid), euclid.slice(0, 500));
+    check('and the continued fraction [2; 3, 7]', /\[2; 3, 7\]/.test(euclid));
+
+    await page.click('button[role="tab"]:text-is("Primes")');
+    await page.waitForTimeout(900);
+    const primes = await page.locator('body').innerText();
+    // π(200) = 46, a number anybody can look up.
+    check('the sieve finds 46 primes below 200', /π\(x\) — primes found\s+46/.test(primes), primes.slice(0, 300));
+
+    await page.click('button[role="tab"]:text-is("RSA")');
+    await page.waitForTimeout(1100);
+    const rsa = await page.locator('body').innerText();
+    /* The textbook key: n = 3233, λ = 780, d = 413, and 65 encrypts to 2790.
+     * Four independent numbers, all checkable by hand, all of which change if
+     * anything in the chain is wrong. */
+    check('RSA builds n = 3233 from 61 and 53', /n = p · q\s+3233/.test(rsa), rsa.slice(0, 400));
+    check('and λ(n) = 780 rather than φ(n) = 3120', /λ\(n\) = lcm\(p−1, q−1\)\s+780/.test(rsa));
+    check('and d = 413', /Private exponent d\s+413/.test(rsa));
+    check('and 65 encrypts to 2790 and back again', /2790/.test(rsa) && /Round trip\s+exact/.test(rsa), rsa.slice(0, 500));
+    check('and the key is broken by factoring it', /Broken, instantly/.test(rsa));
+
+    await page.click('button[role="tab"]:text-is("Patterns")');
+    await page.waitForTimeout(1400);
+    const patterns = await page.locator('body').innerText();
+    check('the Ulam spiral finds 1,229 primes below 10,000', /Primes among them\s+1,229/.test(patterns), patterns.slice(0, 300));
+    check('no error boundary', !/could not start/i.test(patterns));
+  }
+  await page.screenshot({ path: path.join(SHOT_DIR, '27-number-theory.png') });
+
   step('Loan interest');
   await selectMode(page, 'loan');
   await page.waitForTimeout(1300);

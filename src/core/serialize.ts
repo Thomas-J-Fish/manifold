@@ -14,6 +14,7 @@
 import {
   defaultAlgorithms,
   defaultGeometry,
+  defaultNumberTheory,
   defaultLoan,
   defaultOptimisation,
   defaultReactions,
@@ -25,6 +26,7 @@ import {
   uid,
 } from './defaults';
 import { defaultValues, SPEC_BY_KIND } from './physics/circuit';
+import { MEDIUM_BY_ID } from './physics/waves';
 import type { GeoObject } from './math/geometry';
 import {
   MODE_BY_ID,
@@ -70,6 +72,10 @@ const VERBATIM_SUFFIXES = [
   // {A, B, C} would silently drop every species of a saved Haber run and put
   // back the three the app happens to ship with.
   '.reactions.initial',
+  // Each medium has its own parameters: a string has tension, sound has a
+  // temperature. Merged against the default string, every other medium came
+  // back with none of its own and a wave speed of NaN.
+  '.waves.world.params',
 ];
 
 const isVerbatim = (path: string) => VERBATIM_SUFFIXES.some((suffix) => path.endsWith(suffix));
@@ -232,6 +238,7 @@ function loadTab(rawTab: unknown, index: number, warnings: string[]): TabState |
     thermodynamics: sanitiseThermo(merged.thermodynamics),
     geometry: sanitiseGeometry(merged.geometry),
     algorithms: sanitiseAlgorithms(merged.algorithms),
+    numberTheory: sanitiseNumberTheory(merged.numberTheory),
     loan: sanitiseLoan(merged.loan),
   };
 }
@@ -491,12 +498,14 @@ function sanitiseWaves(cfg: TabState['waves']): TabState['waves'] {
   // Medium parameters are read by name inside the speed formulas; a null or a
   // string among them would turn the whole wave speed into NaN, and every
   // sample with it.
+  //
+  // Built from the medium's own list rather than from the file's keys, so a
+  // project saved by a build that lost them opens with that medium's defaults
+  // instead of with no wave speed at all.
+  const medium = pick(w.medium, MEDIA_IDS, fallback.medium);
+  const saved = isObject(w.params) ? (w.params as Record<string, unknown>) : {};
   const params: Record<string, number> = {};
-  if (isObject(w.params)) {
-    for (const [key, value] of Object.entries(w.params as Record<string, unknown>)) {
-      if (typeof value === 'number' && Number.isFinite(value)) params[key] = value;
-    }
-  }
+  for (const p of MEDIUM_BY_ID.get(medium)?.params ?? []) params[p.key] = number(saved[p.key], p.default);
 
   const src = isObject(w.source) ? (w.source as Record<string, unknown>) : {};
   const rawSlits = Array.isArray(w.slits) ? w.slits.filter(isObject) : [];
@@ -534,8 +543,8 @@ function sanitiseWaves(cfg: TabState['waves']): TabState['waves'] {
     ...cfg,
     world: {
       view: pick(w.view, WAVE_VIEWS, fallback.view),
-      medium: pick(w.medium, MEDIA_IDS, fallback.medium),
-      params: Object.keys(params).length > 0 ? params : { ...fallback.params },
+      medium,
+      params,
       length: Math.max(1e-3, number(w.length, fallback.length)),
       points: Math.max(32, Math.min(4000, Math.round(number(w.points, fallback.points)))),
       left: pick(w.left, BOUNDARIES, fallback.left),
@@ -717,6 +726,50 @@ function sanitiseAlgorithms(cfg: TabState['algorithms']): TabState['algorithms']
     seed: Math.max(0, Math.min(1e9, Math.round(number(cfg.seed, fallback.seed)))),
     measure: flag(cfg.measure, true),
     compareAll: flag(cfg.compareAll, true),
+  };
+}
+
+const NT_VIEWS = new Set(['modular', 'euclid', 'primes', 'rsa', 'patterns']);
+const NT_OPERATIONS = new Set(['multiply', 'add', 'power']);
+const NT_PRIME_VIEWS = new Set(['sieve', 'test', 'factor']);
+const NT_PATTERNS = new Set(['ulam', 'residues', 'landscape']);
+const NT_LANDSCAPES = new Set(['tau', 'sigma', 'phi', 'omega']);
+
+function sanitiseNumberTheory(cfg: TabState['numberTheory']): TabState['numberTheory'] {
+  const fallback = defaultNumberTheory();
+  const pick = <T extends string>(v: unknown, allowed: Set<string>, dflt: T): T =>
+    allowed.has(text(v, '')) ? (v as T) : dflt;
+  const whole = (v: unknown, dflt: number, lo: number, hi: number) =>
+    Math.max(lo, Math.min(hi, Math.round(number(v, dflt))));
+
+  /* Every bound here is about what can be *drawn or read*, not about what the
+   * arithmetic can manage — bigint would happily factor a twenty-digit number,
+   * and a table with a thousand rows is a texture rather than a table. The one
+   * exception is the RSA primes: factoring the modulus is done eagerly to show
+   * the key being broken, so a genuinely hard semiprime would freeze the panel
+   * rather than teach anybody anything. */
+  return {
+    ...cfg,
+    view: pick(cfg.view, NT_VIEWS, fallback.view),
+    modulus: whole(cfg.modulus, fallback.modulus, 2, 400),
+    operation: pick(cfg.operation, NT_OPERATIONS, fallback.operation),
+    generator: whole(cfg.generator, fallback.generator, 0, 400),
+    showUnits: flag(cfg.showUnits, true),
+    a: whole(cfg.a, fallback.a, 1, 1e9),
+    b: whole(cfg.b, fallback.b, 1, 1e9),
+    primeView: pick(cfg.primeView, NT_PRIME_VIEWS, fallback.primeView),
+    sieveLimit: whole(cfg.sieveLimit, fallback.sieveLimit, 10, 2500),
+    candidate: whole(cfg.candidate, fallback.candidate, 2, 1e12),
+    witnessBase: whole(cfg.witnessBase, fallback.witnessBase, 2, 1e6),
+    p: whole(cfg.p, fallback.p, 2, 1e7),
+    q: whole(cfg.q, fallback.q, 2, 1e7),
+    e: whole(cfg.e, fallback.e, 3, 1e7),
+    message: whole(cfg.message, fallback.message, 0, 1e14),
+    revealPrivate: flag(cfg.revealPrivate, true),
+    pattern: pick(cfg.pattern, NT_PATTERNS, fallback.pattern),
+    spiralCount: whole(cfg.spiralCount, fallback.spiralCount, 100, 120_000),
+    landscape: pick(cfg.landscape, NT_LANDSCAPES, fallback.landscape),
+    showQuadratic: flag(cfg.showQuadratic, false),
   };
 }
 

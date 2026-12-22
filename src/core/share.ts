@@ -13,8 +13,9 @@
  * it comes for free from where the data is put.
  */
 
+import { makeProject, makeTab, uid } from './defaults';
 import { deserialiseProject, serialiseProject, type LoadResult } from './serialize';
-import type { ProjectFile } from './types';
+import type { ProjectFile, TabState } from './types';
 
 const AUTOSAVE_KEY = 'manifold.session.v1';
 const SHARE_PREFIX = '#p=';
@@ -109,6 +110,53 @@ export async function buildShareUrl(project: ProjectFile): Promise<ShareResult> 
   return { url, length: url.length, tooLong: url.length > MAX_SHARE_URL };
 }
 
+/* A piece of a project as text that is the same whenever the piece is.
+ *
+ * Two things get in the way of comparing JSON directly. Ids are made up afresh
+ * for every new tab, including the ones its untouched settings refer to each
+ * other by; numbering them in the order they appear keeps what they are for,
+ * which part is joined to which, and drops the rest. And a file that has been
+ * read back may hold the same settings in another order. */
+function canonical(value: unknown, skip: ReadonlySet<string> = new Set()): string {
+  const tidy = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(tidy);
+    if (typeof v !== 'object' || v === null) return v;
+    const kept = Object.entries(v).filter(([key]) => !skip.has(key));
+    return Object.fromEntries(kept.sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, inner]) => [key, tidy(inner)]));
+  };
+  const tidied = tidy(value);
+
+  const number = new Map<string, string>();
+  JSON.stringify(tidied, (key, v: unknown) => {
+    if (key === 'id' && typeof v === 'string' && !number.has(v)) number.set(v, `#${number.size}`);
+    return v;
+  });
+  return JSON.stringify(tidied, (_key, v: unknown) => (typeof v === 'string' ? (number.get(v) ?? v) : v));
+}
+
+/**
+ * A link that opens a scene in the full app, built on the spot.
+ *
+ * The lesson view needs its "Open in Manifold" link to be right at the moment
+ * it is clicked, and compression is asynchronous: by the time it had finished
+ * the browser would already have followed the old address. So this one is not
+ * compressed. To keep it a sensible size it leaves out every setting still at
+ * its default, which `deserialiseProject` puts back, and which is nearly all of
+ * them, because a tab carries the settings of every mode it is not using.
+ */
+export function openLink(project: ProjectFile, base: string): string {
+  const full = JSON.parse(serialiseProject(project)) as ProjectFile;
+  const tabs = full.tabs.map((tab) => {
+    const plain = makeTab(tab.mode);
+    const identity: (keyof TabState)[] = ['id', 'name', 'mode'];
+    const keys = (Object.keys(tab) as (keyof TabState)[]).filter(
+      (key) => identity.includes(key) || canonical(tab[key]) !== canonical(plain[key]),
+    );
+    return Object.fromEntries(keys.map((key) => [key, tab[key]]));
+  });
+  return `${base}${SHARE_PREFIX}0${toBase64Url(new TextEncoder().encode(JSON.stringify({ ...full, tabs })))}`;
+}
+
 /** The project a link carries, if this page was opened from one. */
 export function pendingSharePayload(): string | null {
   const hash = location.hash;
@@ -124,6 +172,86 @@ export function pendingSharePayload(): string | null {
  */
 export function clearSharePayload(): void {
   history.replaceState(null, '', `${location.pathname}${location.search}`);
+}
+
+// ------------------------------------------------------------------ opening beside
+
+/* What a tab is, for deciding whether two are the same scene. Left out is
+ * everything that moves by itself or by looking: ids, the clock, the framing,
+ * which part is selected. A scene opened from a lesson yesterday and only
+ * watched since is still that scene. */
+const LOOKING = new Set(['timeline', 'viewport', 'camera', 'selectedId', 'tool']);
+
+function contentOf(tab: TabState): string {
+  const { id: _id, name: _name, ...rest } = tab;
+  return canonical(rest, LOOKING);
+}
+
+/** Whether a project is still the blank one the app starts with. */
+function isUntouched(project: ProjectFile): boolean {
+  const blank = makeProject();
+  return (
+    project.tabs.length === 1 &&
+    project.meta.title === blank.meta.title &&
+    project.tabs[0].name === blank.tabs[0].name &&
+    contentOf(project.tabs[0]) === contentOf(blank.tabs[0])
+  );
+}
+
+function freshName(name: string, taken: Set<string>): string {
+  if (!taken.has(name)) return name;
+  let n = 2;
+  while (taken.has(`${name} ${n}`)) n += 1;
+  return `${name} ${n}`;
+}
+
+export interface OpenedBeside {
+  project: ProjectFile;
+  /** `alone`: there was nothing to put it beside. `added`: new tabs were made.
+   *  `already-open`: every tab in it was there already, so nothing was. */
+  how: 'alone' | 'added' | 'already-open';
+}
+
+/**
+ * Puts a project that arrived by link next to the work already here.
+ *
+ * It used to take that work's place. The browser remembers one session, so
+ * following a link replaced whatever was in it, within a second and with no
+ * way back, which is a poor return for having clicked on something a friend
+ * or a lesson page offered.
+ *
+ * Now its tabs join the end of the row, and the one the sender was looking at
+ * comes to the front. Opening the same thing twice goes to the copy already
+ * there rather than lining up duplicates; a copy that has been changed counts
+ * as somebody's own work, so the original opens again beside it.
+ */
+export function openBeside(own: ProjectFile | null, shared: ProjectFile): OpenedBeside {
+  if (!own || isUntouched(own)) return { project: shared, how: 'alone' };
+
+  const tabs = [...own.tabs];
+  const taken = new Set(tabs.map((t) => t.name));
+  const unmatched = own.tabs.map((t) => ({ id: t.id, content: contentOf(t) }));
+  const newId = new Map<string, string>();
+
+  for (const tab of shared.tabs) {
+    const content = contentOf(tab);
+    const match = unmatched.findIndex((t) => t.content === content);
+    if (match >= 0) {
+      newId.set(tab.id, unmatched[match].id);
+      unmatched.splice(match, 1);
+      continue;
+    }
+    const id = uid('tab');
+    const name = freshName(tab.name, taken);
+    taken.add(name);
+    newId.set(tab.id, id);
+    tabs.push({ ...tab, id, name });
+  }
+
+  return {
+    project: { ...own, tabs, activeTabId: newId.get(shared.activeTabId) ?? own.activeTabId },
+    how: tabs.length > own.tabs.length ? 'added' : 'already-open',
+  };
 }
 
 // ------------------------------------------------------------------ autosave

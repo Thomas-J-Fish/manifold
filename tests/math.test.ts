@@ -41,7 +41,7 @@ import { andersonDarlingNormal, correlation, histogram, oneSampleT, summarise, t
 import { levenbergMarquardt, linearFit, parseDelimited, polynomialFit } from '../src/core/math/fitting';
 import { quantileBands, simulate, terminalValues } from '../src/core/math/simulate';
 import { lyapunovExponent, detectPeriod, orbit, MAP_BY_ID } from '../src/core/math/fractals';
-import { solvePde1d, divergence, curl } from '../src/core/math/fields';
+import { arrowGrid, solvePde1d, divergence, curl, slopeTicks } from '../src/core/math/fields';
 import { sampleFunction, marchingSquares } from '../src/core/math/sampling';
 
 const close = (a: number, b: number, tol = 1e-9) => expect(Math.abs(a - b)).toBeLessThan(tol);
@@ -671,6 +671,45 @@ describe('dynamical systems', () => {
 // ------------------------------------------------------------------ fields & PDE
 
 describe('vector fields and PDEs', () => {
+  /* A window three across and seven hundred and fifty up, which is what a
+   * population against time looks like. Marks sized in data units were drawn
+   * there about a tenth of a pixel tall. */
+  const lopsided = { xMin: 0, xMax: 3, yMin: -50, yMax: 700, width: 1200, height: 700 };
+  const square = { xMin: -6, xMax: 6, yMin: -3.5, yMax: 3.5, width: 1200, height: 700 };
+  const pixels = (view: typeof square, dx: number, dy: number) =>
+    Math.hypot((dx * view.width) / (view.xMax - view.xMin), (dy * view.height) / (view.yMax - view.yMin));
+
+  it('draws slope-field marks the same size whatever the axes measure', () => {
+    for (const view of [square, lopsided]) {
+      const slope = (x: number, y: number) => 2 * y - 500 + x;
+      const data = slopeTicks(slope, view);
+      expect(data.length).toBe(26 * 18 * 4);
+      for (let k = 0; k < data.length; k += 4) {
+        const [x0, y0, x1, y1] = [data[k], data[k + 1], data[k + 2], data[k + 3]];
+        expect(pixels(view, x1 - x0, y1 - y0)).toBeCloseTo((700 / 18) * 0.78, 6);
+        // Still along the slope at its own centre, in the data's own units.
+        const centre = slope((x0 + x1) / 2, (y0 + y1) / 2);
+        expect((y1 - y0) / (x1 - x0) / centre).toBeCloseTo(1, 6);
+      }
+    }
+  });
+
+  it('draws field arrows the same size whatever the axes measure', () => {
+    for (const view of [square, lopsided]) {
+      const options = { ...view, columns: 20, rows: 12 };
+      const cell = Math.min(1200 / 20, 700 / 12) * 0.85;
+      const uniform = arrowGrid((x, y) => [1 + x * x, 3 * y], { ...options, lengthMode: 'uniform' });
+      for (const a of uniform.arrows) {
+        expect(pixels(view, a.dx, a.dy)).toBeCloseTo(cell, 6);
+        expect(a.dy * (1 + a.x * a.x)).toBeCloseTo(a.dx * 3 * a.y, 6);
+      }
+      const scaled = arrowGrid((x, y) => [1 + x * x, 3 * y], { ...options, lengthMode: 'scaled' });
+      for (const a of scaled.arrows) {
+        expect(pixels(view, a.dx, a.dy)).toBeCloseTo((cell * a.speed) / scaled.maxSpeed, 6);
+      }
+    }
+  });
+
   it('divergence and curl match closed forms', () => {
     // F = (x, y): divergence 2, curl 0.
     close(divergence((x, y) => [x, y], 1, 1), 2, 1e-6);

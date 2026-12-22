@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { wheelZooms } from '../core/embed';
 import { useStore } from '../core/store';
 import type { DynamicsConfig, TabState } from '../core/types';
 import {
@@ -746,6 +747,7 @@ function FractalSurface({ tab }: { tab: TabState }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const wheel = (e: WheelEvent) => {
+      if (!wheelZooms(e)) return;
       e.preventDefault();
       const p = toComplex(e.clientX, e.clientY);
       if (!p) return;

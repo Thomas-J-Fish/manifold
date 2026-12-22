@@ -13,11 +13,62 @@ export interface FieldFn {
   (x: number, y: number): [number, number];
 }
 
+/** A window on the plane, with the size in pixels it is drawn at. */
+export interface ScreenView {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Stretches a direction until it is `length` pixels long on the screen.
+ *
+ * A mark sized in data units is only visible while x and y cover similar
+ * ranges. With three seconds across and seven hundred rabbits up, a mark a
+ * tenth of a unit long is a thousandth of a pixel tall. Measuring on the screen
+ * keeps every mark the same size, and because both components are scaled
+ * together it still points exactly along (u, v) in the data.
+ */
+export function onScreen(u: number, v: number, length: number, view: ScreenView): [number, number] {
+  const px = view.width / (view.xMax - view.xMin);
+  const py = view.height / (view.yMax - view.yMin);
+  const drawn = Math.hypot(u * px, v * py);
+  return drawn > 0 && Number.isFinite(drawn) ? [(u * length) / drawn, (v * length) / drawn] : [0, 0];
+}
+
+/** The slope field of dy/dx = f(x, y), as flat (x0, y0, x1, y1) quads. */
+export function slopeTicks(f: (x: number, y: number) => number, view: ScreenView, columns = 26, rows = 18): Float64Array {
+  const dx = (view.xMax - view.xMin) / columns;
+  const dy = (view.yMax - view.yMin) / rows;
+  const length = Math.min(view.width / columns, view.height / rows) * 0.78;
+  const data: number[] = [];
+  for (let i = 0; i < columns; i++) {
+    for (let j = 0; j < rows; j++) {
+      const x = view.xMin + (i + 0.5) * dx;
+      const y = view.yMin + (j + 0.5) * dy;
+      const slope = f(x, y);
+      if (!Number.isFinite(slope)) continue;
+      // Along (1, slope), so a slope of 1000 is a near-vertical tick rather
+      // than a line off the screen.
+      const [ux, uy] = onScreen(1, slope, length / 2, view);
+      data.push(x - ux, y - uy, x + ux, y + uy);
+    }
+  }
+  return Float64Array.from(data);
+}
+
 export interface ArrowGridOptions {
   xMin: number;
   xMax: number;
   yMin: number;
   yMax: number;
+  /** The size in pixels the window is drawn at, which is what fixes how long
+   *  an arrow looks when the two axes cover different ranges. */
+  width: number;
+  height: number;
   /** Arrows across the width; the height count is derived from the aspect. */
   columns: number;
   rows: number;
@@ -52,17 +103,10 @@ export function arrowGrid(f: FieldFn, opts: ArrowGridOptions): { arrows: Arrow[]
   }
   // The arrow length unit is 85% of a cell, so a full-speed arrow reaches its
   // neighbour without overlapping it — the density stays readable at any zoom.
-  const cell = Math.min(dx, dy) * 0.85;
+  const cell = Math.min(opts.width / opts.columns, opts.height / opts.rows) * 0.85;
   for (const a of arrows) {
-    if (opts.lengthMode === 'uniform') {
-      const s = a.speed > 1e-12 ? cell / a.speed : 0;
-      a.dx *= s;
-      a.dy *= s;
-    } else {
-      const s = maxSpeed > 1e-12 ? cell / maxSpeed : 0;
-      a.dx *= s;
-      a.dy *= s;
-    }
+    const share = opts.lengthMode === 'uniform' ? 1 : a.speed / Math.max(maxSpeed, 1e-12);
+    [a.dx, a.dy] = a.speed > 1e-12 ? onScreen(a.dx, a.dy, cell * share, opts) : [0, 0];
   }
   return { arrows, maxSpeed };
 }

@@ -12,7 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { drawScene, type PlotScene } from '../src/plot/scene';
+import { drawScene, labelOffset, type PlotScene } from '../src/plot/scene';
 
 interface FakeContext {
   puts: { width: number; height: number; token: number }[];
@@ -133,5 +133,27 @@ describe('raster layers', () => {
     // One canvas for the gutter measurement in each paint is unavoidable; what
     // matters is that the raster canvas itself is not re-created five times.
     expect(created).toBeLessThan(5);
+  });
+});
+
+describe('which side of its marker a label goes', () => {
+  const [lo, hi, reach] = [40, 500, 80];
+
+  it('is the side asked for while there is room', () => {
+    expect(labelOffset(200, 8, reach, lo, hi)).toBe(8);
+    expect(labelOffset(200, -8, reach, lo, hi)).toBe(-8);
+  });
+
+  it('is the other side when the label would run off the edge', () => {
+    expect(labelOffset(480, 8, reach, lo, hi)).toBe(-8);
+    expect(labelOffset(60, -8, reach, lo, hi)).toBe(8);
+    // The last place it still fits, and the first it does not.
+    expect(labelOffset(hi - reach - 8, 8, reach, lo, hi)).toBe(8);
+    expect(labelOffset(hi - reach - 7, 8, reach, lo, hi)).toBe(-8);
+  });
+
+  it('is left alone when neither side has room, or the marker has gone', () => {
+    expect(labelOffset(70, 8, reach, lo, 120)).toBe(8);
+    expect(labelOffset(510, 8, reach, lo, hi)).toBe(8);
   });
 });

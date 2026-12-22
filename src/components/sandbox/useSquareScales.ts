@@ -1,7 +1,29 @@
 import { useEffect, type RefObject } from 'react';
 import type { PlotHandle } from '../plot/Plot2D';
+import { isEmbedded } from '../../core/embed';
 import { useStore } from '../../core/store';
-import type { Viewport } from '../../core/types';
+import type { TabState, Viewport } from '../../core/types';
+
+/* For each tab, the frame that was asked for and the one it was given.
+ *
+ * Fitting only ever widens. Fitted again from its own last answer, a view that
+ * is made narrow and then wide, as a lesson's is every time the settings are
+ * opened and shut, comes out larger each time and never comes back. So when
+ * the box changes, the fit starts again from what was asked for.
+ *
+ * Only when the box changes. The width left for the plot depends on the axis
+ * labels, and those depend on the frame, so starting again every time could
+ * swing between two answers for ever; widening from the last one settles. */
+const fitted = new Map<string, { asked: Viewport; given: Viewport; box: string }>();
+
+const sameFrame = (a: Viewport, b: Viewport): boolean =>
+  a.xMin === b.xMin && a.xMax === b.xMax && a.yMin === b.yMin && a.yMax === b.yMax;
+
+/** The frame a tab was given before it was fitted to the box, if nobody has moved it since. */
+export function askedFrame(tab: TabState): Viewport {
+  const entry = fitted.get(tab.id);
+  return entry && sameFrame(entry.given, tab.viewport) ? entry.asked : tab.viewport;
+}
 
 /**
  * Keeps one unit on x the same number of pixels as one unit on y.
@@ -22,10 +44,14 @@ import type { Viewport } from '../../core/types';
  * widens whichever axis needs it. That is what a diagram with a fixed shape in
  * it wants — a pole–zero plot has to show the whole unit circle, and deriving
  * y from x in a wide pane crops the top and bottom off it.
+ *
+ * A lesson always wants that. Its scene was framed in a full window and is
+ * being shown in a box on a page, usually a wide, short one, where deriving y
+ * would cut the bench off at the knees.
  */
 export function useSquareScales(
   plotRef: RefObject<PlotHandle | null>,
-  viewport: Viewport,
+  initial: Viewport,
   enabled = true,
   mode: 'derive-y' | 'contain' = 'derive-y',
 ): void {
@@ -33,6 +59,7 @@ export function useSquareScales(
   // after itself, not an edit, and it must not leave an unsaved-changes mark
   // on a project the user has only looked at.
   const fitViewport = useStore((s) => s.fitViewport);
+  const contain = mode === 'contain' || isEmbedded();
   useEffect(() => {
     if (!enabled) return undefined;
 
@@ -45,14 +72,16 @@ export function useSquareScales(
      * because the reframe is keyed on the view it never runs again: the mode
      * silently keeps the previous view's frame. Taking the live value means
      * this only ever adjusts whatever the last word was. */
-    const live = (): Viewport => {
+    const live = (): TabState | undefined => {
       const state = useStore.getState();
-      const tab = state.project.tabs.find((t) => t.id === state.project.activeTabId);
-      return tab?.viewport ?? viewport;
+      return state.project.tabs.find((t) => t.id === state.project.activeTabId);
     };
 
     const apply = (): boolean => {
-      const viewport = live();
+      const tab = live();
+      const shown = tab?.viewport ?? initial;
+      const box = plotRef.current?.boxKey?.() ?? '';
+      const viewport = tab && contain && fitted.get(tab.id)?.box !== box ? askedFrame(tab) : shown;
       const aspect = plotRef.current?.plotAspect?.();
       /* The plot reports its aspect only once it has drawn, because the plot
        * area's width depends on how wide the axis labels turned out. On a
@@ -67,21 +96,32 @@ export function useSquareScales(
       if (halfX <= 0 || halfY <= 0) return true;
 
       const wanted = halfX * aspect;
-      if (Math.abs(wanted - halfY) / halfY < 0.005) return true;
-
+      const cx = (viewport.xMin + viewport.xMax) / 2;
       const cy = (viewport.yMin + viewport.yMax) / 2;
-      if (mode === 'contain' && wanted < halfY) {
-        // y is the binding constraint: keep it and widen x to match.
-        const cx = (viewport.xMin + viewport.xMax) / 2;
-        const half = halfY / aspect;
-        fitViewport({ ...viewport, xMin: cx - half, xMax: cx + half });
-        return true;
-      }
-      fitViewport({ ...viewport, yMin: cy - wanted, yMax: cy + wanted });
+      const next =
+        contain && wanted < halfY
+          ? // y is the binding constraint: keep it and widen x to match.
+            { ...viewport, xMin: cx - halfY / aspect, xMax: cx + halfY / aspect }
+          : { ...viewport, yMin: cy - wanted, yMax: cy + wanted };
+
+      // Compared with what is on screen, which need not be what was asked for.
+      const drift = Math.max(
+        Math.abs(next.xMin - shown.xMin) / halfX,
+        Math.abs(next.xMax - shown.xMax) / halfX,
+        Math.abs(next.yMin - shown.yMin) / halfY,
+        Math.abs(next.yMax - shown.yMax) / halfY,
+      );
+      if (drift < 0.005) return true;
+      if (tab && contain) fitted.set(tab.id, { asked: askedFrame(tab), given: next, box });
+      fitViewport(next);
       return true;
     };
 
-    if (apply()) return undefined;
+    // A still surface is not redrawn by the app when its box changes shape, so
+    // nothing would run this again; the plot says so itself.
+    const stopWatching = plotRef.current?.onResize?.(apply);
+
+    if (apply()) return stopWatching;
     // Bounded: a handful of frames, then give up rather than spin for ever on
     // a surface that never reports a box at all.
     let tries = 0;
@@ -91,6 +131,9 @@ export function useSquareScales(
       frame = requestAnimationFrame(retry);
     };
     frame = requestAnimationFrame(retry);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      stopWatching?.();
+    };
   });
 }

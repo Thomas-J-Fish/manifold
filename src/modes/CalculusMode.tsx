@@ -13,6 +13,7 @@ import {
   rk4,
   type OdeStep,
 } from '../core/math/numeric';
+import { onScreen, slopeTicks } from '../core/math/fields';
 import { marchingSquares, sampleFunction } from '../core/math/sampling';
 import { EvalScope } from '../core/math/scope';
 import { factorial } from '../core/math/specfun';
@@ -769,27 +770,7 @@ function slopeFieldScene(cfg: CalculusConfig, scope: EvalScope, view: { xMin: nu
   if (error) return { layers: [], xLabel: 'x', yLabel: 'y', caption: error };
 
   const layers: Layer[] = [];
-  const cols = 26;
-  const rows = 18;
-  const dx = (view.xMax - view.xMin) / cols;
-  const dy = (view.yMax - view.yMin) / rows;
-  const length = Math.min(dx, dy) * 0.78;
-  const data: number[] = [];
-  for (let i = 0; i < cols; i++) {
-    for (let j = 0; j < rows; j++) {
-      const x = view.xMin + (i + 0.5) * dx;
-      const y = view.yMin + (j + 0.5) * dy;
-      const slope = fn(x, y);
-      if (!Number.isFinite(slope)) continue;
-      // The tick is drawn as a unit vector along (1, slope): normalising means
-      // a slope of 1000 is a near-vertical tick rather than a line off screen.
-      const norm = Math.hypot(1, slope);
-      const ux = (length / 2) / norm;
-      const uy = ((length / 2) * slope) / norm;
-      data.push(x - ux, y - uy, x + ux, y + uy);
-    }
-  }
-  layers.push({ type: 'segments', data: Float64Array.from(data), colour: 'rgba(139,124,246,0.55)', width: 1.3 });
+  layers.push({ type: 'segments', data: slopeTicks(fn, view), colour: 'rgba(139,124,246,0.55)', width: 1.3 });
 
   const legend: { label: string; colour: string }[] = [];
   for (const seed of cfg.slopeSeeds) {
@@ -843,7 +824,7 @@ function phaseScene(cfg: CalculusConfig, scope: EvalScope, view: { xMin: number;
   const rows = 17;
   const dx = (view.xMax - view.xMin) / cols;
   const dy = (view.yMax - view.yMin) / rows;
-  const cell = Math.min(dx, dy) * 0.7;
+  const cell = Math.min(view.width / cols, view.height / rows) * 0.7;
   const arrows: { x: number; y: number; dx: number; dy: number; speed: number }[] = [];
   for (let i = 0; i < cols; i++) {
     for (let j = 0; j < rows; j++) {
@@ -854,7 +835,8 @@ function phaseScene(cfg: CalculusConfig, scope: EvalScope, view: { xMin: number;
       if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
       const speed = Math.hypot(u, v);
       if (speed < 1e-12) continue;
-      arrows.push({ x, y, dx: (u / speed) * cell, dy: (v / speed) * cell, speed });
+      const [ax, ay] = onScreen(u, v, cell, view);
+      arrows.push({ x, y, dx: ax, dy: ay, speed });
     }
   }
   const maxSpeed = Math.max(...arrows.map((a) => a.speed), 1e-9);

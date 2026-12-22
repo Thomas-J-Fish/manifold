@@ -19,6 +19,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const zlib = require('node:zlib');
 const { chromium } = require('playwright');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -76,6 +77,30 @@ function serve() {
       fs.createReadStream(file).pipe(res);
     });
     server.listen(PORT, () => resolve(server));
+  });
+}
+
+/* A scene as a lesson page carries it: written as sparely as a person would
+ * write one, and packed the way tools outside the app have to pack it. */
+function scenePayload(title, tabs) {
+  const scene = {
+    format: 'manifold-project',
+    version: 1,
+    meta: { title },
+    activeTabId: 'a',
+    tabs: tabs.map((tab, i) => ({ id: String.fromCharCode(97 + i), ...tab })),
+  };
+  return `1${zlib.deflateRawSync(Buffer.from(JSON.stringify(scene))).toString('base64url')}`;
+}
+
+/* A lesson page, on a port of its own so that it is somebody else's site. */
+function serveLesson(html) {
+  return new Promise((resolve) => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': MIME['.html'] });
+      res.end(html);
+    });
+    server.listen(PORT + 1, () => resolve(server));
   });
 }
 
@@ -242,7 +267,7 @@ async function main() {
   await page.keyboard.press('Escape');
 
   step('Every mode opens');
-  for (const id of ['statistics', 'linear-algebra', 'monte-carlo', 'calculus', 'dynamics', 'fields', 'fitting', 'circuits', 'quantum', 'chemistry', 'waves', 'signals', 'optimisation', 'reactions', 'thermodynamics', 'geometry', 'algorithms', 'loan']) {
+  for (const id of ['statistics', 'linear-algebra', 'monte-carlo', 'calculus', 'dynamics', 'fields', 'fitting', 'circuits', 'quantum', 'chemistry', 'waves', 'signals', 'optimisation', 'reactions', 'thermodynamics', 'geometry', 'algorithms', 'number-theory', 'loan']) {
     await selectMode(page, id);
     const result = await canvasHasContent(page);
     check(`${id} renders`, result.ok, result.reason);
@@ -586,6 +611,163 @@ async function main() {
   check('no errors in the recipient’s tab', guestErrors.length === 0, guestErrors.join(' | ').slice(0, 120));
   await guest.screenshot({ path: path.join(SHOT_DIR, '04-shared-link.png') });
   await stranger.close();
+
+  step('A link opens beside work that is already there');
+  {
+    /* The promise is about a browser that remembers something, so this visitor
+     * has to be one who has been here before and left work behind. */
+    const wave = scenePayload('A pulse on a string', [
+      { name: 'Pulse', mode: 'waves' },
+      { name: 'Two sliders', mode: 'graphing' },
+    ]);
+    const returning = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const visitor = await returning.newPage();
+    const tabNames = (p) => p.locator('[draggable="true"]').allInnerTexts();
+    await visitor.goto(`${base}#p=${scenePayload('My homework', [{ name: 'Rabbits', mode: 'statistics' }, { name: 'Foxes', mode: 'fitting' }])}`);
+    await visitor.waitForTimeout(2200); // opened, and then autosaved
+    await visitor.goto('about:blank');
+
+    await visitor.goto(`${base}#p=${wave}`);
+    await visitor.waitForTimeout(2200);
+    const after = (await tabNames(visitor)).join(' ');
+    check('their own tabs are still there', /Rabbits/.test(after) && /Foxes/.test(after), after);
+    check('and the linked ones have joined them', /Pulse/.test(after) && /Two sliders/.test(after), after);
+    check('with the linked scene in front', /Wave speed/i.test(await visitor.locator('body').innerText()));
+    const remembered = await visitor.evaluate(() => localStorage.getItem('manifold.session.v1'));
+    check('what the browser remembers has both', /Rabbits/.test(remembered) && /Pulse/.test(remembered));
+
+    // The same link again, into the window that is already open.
+    await visitor.evaluate((payload) => {
+      location.hash = `#p=${payload}`;
+    }, wave);
+    await visitor.waitForTimeout(700);
+    check('opening it twice does not make two of it', (await tabNames(visitor)).length === 4, (await tabNames(visitor)).join(' '));
+
+    await visitor.goto('about:blank');
+    await visitor.goto(`${base}#p=1thisisnotascene`);
+    await visitor.waitForTimeout(2200);
+    const survived = await visitor.evaluate(() => localStorage.getItem('manifold.session.v1'));
+    check(
+      'a broken link says so and costs them nothing',
+      /could not be read/i.test(await visitor.locator('body').innerText()) && /Rabbits/.test(survived),
+    );
+    await returning.close();
+  }
+
+  step('A scene inside a lesson page');
+  {
+    const pulse = scenePayload('A pulse on a string', [
+      { name: 'Pulse', mode: 'waves' },
+      { name: 'Circuit', mode: 'circuits' },
+    ]);
+    const bench = scenePayload('A pendulum', [{ name: 'Pendulum', mode: 'mechanics' }]);
+    const frame = (payload) =>
+      `<iframe src="${base}?embed=1#p=${payload}" style="width:860px;height:520px;border:0"></iframe>`;
+    const lessonServer = await serveLesson(
+      `<!doctype html><title>Lesson</title><p>Press play.</p>${frame(pulse)}<p>And now this one.</p>${frame(bench)}<p style="height:900px">The end.</p>`,
+    );
+
+    const student = await browser.newContext({ viewport: { width: 1000, height: 800 } });
+    const errors = [];
+    const watch = (p) => p.on('pageerror', (err) => errors.push(err.message));
+
+    // Some work of their own first, so there is something to lose.
+    const own = await student.newPage();
+    watch(own);
+    await own.goto(`${base}#p=${scenePayload('My homework', [{ name: 'Rabbits', mode: 'statistics' }])}`);
+    await own.waitForTimeout(2200);
+    const saved = () => own.evaluate(() => localStorage.getItem('manifold.session.v1'));
+    const savedBefore = await saved();
+    await own.goto('about:blank');
+
+    const lesson = await student.newPage();
+    watch(lesson);
+    // 127.0.0.1 rather than localhost: a different site altogether, not only a different port.
+    await lesson.goto(`http://127.0.0.1:${PORT + 1}/`);
+    const first = lesson.frameLocator('iframe').nth(0);
+    const second = lesson.frameLocator('iframe').nth(1);
+    await first.locator('[data-testid="lesson-view"]').waitFor({ timeout: 20000 });
+    await second.locator('[data-testid="lesson-view"]').waitFor({ timeout: 20000 });
+    await lesson.waitForTimeout(1500);
+    const [, firstFrame, secondFrame] = lesson.frames();
+    check('it draws, on somebody else’s site', (await canvasHasContent(firstFrame)).ok && (await canvasHasContent(secondFrame)).ok);
+    check(
+      'with no menus, tab strip or panel round it',
+      (await first.locator('button[data-menu], [data-testid="new-tab"], [data-testid="lesson-settings"]').count()) === 0,
+    );
+    check('a scene of two parts has a button for each', (await first.locator('[role="tab"]').count()) === 2);
+    check('and a scene of one part has none', (await second.locator('[role="tab"]').count()) === 0);
+    await lesson.screenshot({ path: path.join(SHOT_DIR, '05-lesson.png') });
+
+    // The wheel belongs to the page.
+    await lesson.mouse.move(300, 300);
+    await lesson.mouse.wheel(0, 240);
+    await lesson.waitForTimeout(400);
+    check('the wheel over a scene scrolls the page', (await lesson.evaluate(() => scrollY)) > 100);
+
+    const slider = first.locator('input[aria-label="Time"]');
+    await first.locator('button[title="Play"]').click();
+    await lesson.waitForTimeout(700);
+    await first.locator('button[title="Pause"]').click();
+    check('it plays', Number(await slider.inputValue()) > 0);
+
+    await first.locator('[data-testid="lesson-controls"]').click();
+    check('Controls opens the settings', (await first.locator('[data-testid="lesson-settings"]').count()) === 1);
+    await first.locator('[role="tab"]').nth(1).click();
+    await lesson.waitForTimeout(500);
+    check('and the parts to build with', (await first.locator('[data-tool="wire"]').count()) === 1);
+    await first.locator('[data-tool="wire"]').click();
+    await first.locator('[data-testid="lesson-controls"]').click();
+    await lesson.waitForTimeout(300);
+    check('which go away again with them', (await first.locator('[data-tool]').count()) === 0);
+
+    await first.locator('[role="tab"]').nth(0).click();
+    await first.locator('[data-testid="lesson-reset"]').click();
+    await lesson.waitForTimeout(400);
+    check('Reset puts it back to the start', Number(await slider.inputValue()) === 0);
+
+    // Out into the app, twice, and then the same scene again.
+    const tabNames = (p) => p.locator('[draggable="true"]').allInnerTexts();
+    const [app] = await Promise.all([student.waitForEvent('page'), first.locator('[data-testid="lesson-open"]').click()]);
+    watch(app);
+    await app.waitForSelector('[draggable="true"]', { timeout: 20000 });
+    await app.waitForTimeout(1500);
+    const opened = (await tabNames(app)).join(' ');
+    check('Open in Manifold keeps the student’s own tab', /Rabbits/.test(opened), opened);
+    check('and adds the scene beside it', /Pulse/.test(opened) && /Circuit/.test(opened), opened);
+    check('in the app proper', (await app.locator('button[data-menu]').count()) > 0 && !app.url().includes('embed'));
+
+    await second.locator('[data-testid="lesson-open"]').click();
+    await app.waitForTimeout(1200);
+    check('the next scene joins the same window', student.pages().length === 3 && /Pendulum/.test((await tabNames(app)).join(' ')), (await tabNames(app)).join(' '));
+    await second.locator('[data-testid="lesson-open"]').click();
+    await app.waitForTimeout(1200);
+    check('and is not opened twice', (await tabNames(app)).length === 4, (await tabNames(app)).join(' '));
+    await app.screenshot({ path: path.join(SHOT_DIR, '06-from-lesson.png') });
+    await app.close({ runBeforeUnload: false });
+
+    /* The browser gives a frame on another site a storage of its own, which
+     * would hide a lesson view that wrote to it. Opened directly there is
+     * nothing to hide behind. */
+    await own.goto(base);
+    await own.evaluate((text) => localStorage.setItem('manifold.session.v1', text), savedBefore);
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1#p=${pulse}`);
+    await own.waitForSelector('[data-testid="lesson-view"]', { timeout: 20000 });
+    await own.click('button[title="Play"]');
+    await own.waitForTimeout(1800);
+    check('the lesson view never touches what the browser remembers', (await saved()) === savedBefore);
+    check('and leaves its own address alone, so a refresh starts again', (await own.evaluate(() => location.hash)).startsWith('#p='));
+
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1`);
+    await own.waitForTimeout(1200);
+    check('a lesson link with nothing in it says so', /no scene in this link/i.test(await own.locator('body').innerText()));
+
+    check('no errors anywhere in the lesson', errors.length === 0, errors.join(' | ').slice(0, 200));
+    await student.close();
+    lessonServer.close();
+  }
 
   step('The unsaved-work guard');
   const dirtyDot = await page.locator('header span.text-accent').count();

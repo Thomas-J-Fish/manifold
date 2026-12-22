@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
 import * as THREE from 'three';
+import { wheelZooms } from '../../core/embed';
 import { useElementSize } from '../../hooks/useElementSize';
 
 export interface Scene3DHandle {
@@ -225,7 +226,7 @@ export const Scene3D = forwardRef<Scene3DHandle, Props>(function Scene3D(
     };
     const wheel = (e: WheelEvent) => {
       const onCameraChange = onCameraChangeRef.current;
-      if (!onCameraChange) return;
+      if (!onCameraChange || !wheelZooms(e)) return;
       e.preventDefault();
       const c = cameraRef.current;
       onCameraChange({ ...c, distance: Math.max(1.2, Math.min(120, c.distance * Math.exp(e.deltaY * 0.0014))) });

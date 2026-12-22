@@ -22,6 +22,7 @@ const MODE_GLYPH: Record<TabMode, string> = {
   reactions: '⇌',
   geometry: '△',
   algorithms: '⌥',
+  'number-theory': 'ℤ',
   loan: '£',
   thermodynamics: '♨',
 };

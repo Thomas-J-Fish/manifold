@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { bridge, isDesktop } from './core/bridge';
 import { useStore } from './core/store';
 import { deserialiseProject, ProjectFormatError, serialiseProject, suggestedFileName } from './core/serialize';
-import { MODE_BY_ID, type TabState } from './core/types';
+import { MODE_BY_ID, type ProjectFile, type TabState } from './core/types';
 import { useAnimationClock } from './hooks/useAnimationClock';
 import { MODE_REGISTRY } from './modes/registry';
 import { PlotRefProvider, usePlotRef } from './components/shell/PlotContext';
@@ -21,23 +21,31 @@ import {
 } from './components/shell/Dialogs';
 import { DiscardDialog } from './components/shell/DiscardDialog';
 import { ShareDialog } from './components/shell/ShareDialog';
+import { LessonView } from './components/shell/LessonView';
 import { useUnloadGuard, useWebAccelerators } from './components/shell/MenuBar';
 import {
   clearSharePayload,
   decodeProject,
   hasAutosave,
+  openBeside,
   pendingSharePayload,
   readAutosave,
   writeAutosave,
 } from './core/share';
 import { hasSeenWelcome, markWelcomeSeen } from './core/firstRun';
+import { isEmbedded } from './core/embed';
 
 export default function App() {
-  return (
-    <PlotRefProvider>
-      <Workspace />
-    </PlotRefProvider>
-  );
+  return <PlotRefProvider>{isEmbedded() ? <LessonWorkspace /> : <Workspace />}</PlotRefProvider>;
+}
+
+/* The lesson view gets the clock and undo, and none of the rest. What is
+ * missing is the point: no autosave to write to, no session to restore, no
+ * greeting, no file commands and no "leave this page?" on somebody else's. */
+function LessonWorkspace() {
+  useAnimationClock();
+  useKeyboardShortcuts();
+  return <LessonView />;
 }
 
 function Workspace() {
@@ -94,13 +102,66 @@ function Workspace() {
 
 /* ------------------------------------------------------------------ startup
  *
- * A browser tab can be opened three ways and they have a strict order of
- * precedence: a shared link is what the person asked for and wins; otherwise
- * whatever they were last doing here is restored; otherwise a fresh project.
+ * Whatever the person was last doing here is restored, and failing that they
+ * get a fresh project. A shared link adds to that rather than competing with
+ * it: what it carries opens in tabs of its own at the end of the row, and one
+ * of them comes to the front, because that is what was asked for just now.
  *
- * Restoring on top of a shared link would be the worst of the three — the
- * sender's work would flash up and then be replaced by the recipient's own,
- * which reads as the link being broken. */
+ * It used to replace the restored work, and since the autosave follows what is
+ * on screen that was the end of it. See openBeside in core/share.ts. */
+function openShared(payload: string, from: { restored: ProjectFile | null } | 'running'): Promise<void> {
+  const state = useStore.getState();
+  return decodeProject(payload)
+    .then((text) => {
+      const { project, warnings } = deserialiseProject(text, project_version());
+      // Read after the decoding, which a running clock does not wait for.
+      const own = from === 'running' ? useStore.getState().project : from.restored;
+      const opened = openBeside(own, project);
+      if (from === 'running') {
+        // One more edit to what is here, and undone like one.
+        state.commit();
+        useStore.setState({ project: opened.project, dirty: true, dialog: null, modePickerOpen: false });
+      } else {
+        state.loadProject(opened.project, null);
+        // A shared project is not "saved" anywhere the recipient can reach,
+        // so it starts dirty on purpose: the unsaved dot is telling the
+        // truth, and the guard offers to save it before anything can throw
+        // it away.
+        state.markDirty();
+      }
+      for (const w of warnings) state.pushToast({ kind: 'warn', message: w });
+      const title = project.meta.title || 'a shared project';
+      if (opened.how === 'alone') {
+        state.pushToast({
+          kind: 'success',
+          message: `Opened “${title}” from a link`,
+          detail: 'This is your own copy. Changes stay on this machine.',
+        });
+      } else if (opened.how === 'added') {
+        state.pushToast({
+          kind: 'success',
+          message: `Opened “${title}” from a link, beside your own work`,
+          detail: 'Your other tabs are as you left them.',
+        });
+      } else {
+        state.pushToast({ kind: 'info', message: `“${title}” was already open, so this is that copy` });
+      }
+    })
+    .catch((err) => {
+      // The link is no good, which is no reason to lose what was here before it.
+      if (from !== 'running' && from.restored) {
+        state.loadProject(from.restored, null);
+        state.markDirty();
+      }
+      state.pushToast({
+        kind: 'error',
+        message: 'That link could not be read',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    })
+    .finally(clearSharePayload);
+}
+
 function useStartupProject(): void {
   const done = useRef(false);
   useEffect(() => {
@@ -108,36 +169,13 @@ function useStartupProject(): void {
     done.current = true;
     const state = useStore.getState();
 
+    const restored = readAutosave();
     const payload = pendingSharePayload();
     if (payload) {
-      void decodeProject(payload)
-        .then((text) => {
-          const { project, warnings } = deserialiseProject(text, project_version());
-          state.loadProject(project, null);
-          // A shared project is not "saved" anywhere the recipient can reach,
-          // so it starts dirty on purpose: the unsaved dot is telling the
-          // truth, and the guard offers to save it before anything can throw
-          // it away.
-          state.markDirty();
-          for (const w of warnings) state.pushToast({ kind: 'warn', message: w });
-          state.pushToast({
-            kind: 'success',
-            message: `Opened “${project.meta.title || 'a shared project'}” from a link`,
-            detail: 'This is your own copy. Changes stay on this machine.',
-          });
-        })
-        .catch((err) => {
-          state.pushToast({
-            kind: 'error',
-            message: 'That link could not be read',
-            detail: err instanceof Error ? err.message : String(err),
-          });
-        })
-        .finally(clearSharePayload);
+      void openShared(payload, { restored: restored?.result.project ?? null });
       return;
     }
 
-    const restored = readAutosave();
     if (!restored) return;
     state.loadProject(restored.result.project, null);
     /* Restored work counts as unsaved, and this is not a technicality. The
@@ -151,6 +189,19 @@ function useStartupProject(): void {
       message: 'Picked up where you left off',
       detail: 'Your work is kept in this browser. Save a file to keep it anywhere else.',
     });
+  }, []);
+
+  /* A second link to a window that is already open changes only the part of
+   * the address after the #, which reloads nothing. That is what a lesson page
+   * does with every scene after the first, and it used to be ignored. */
+  useEffect(() => {
+    if (isDesktop()) return;
+    const onHash = () => {
+      const payload = pendingSharePayload();
+      if (payload) void openShared(payload, 'running');
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
 }
 

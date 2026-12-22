@@ -417,14 +417,14 @@ function VectorSurface({ tab }: { tab: TabState }) {
 
     if (!field.error) {
       if (cfg.display === 'arrows') {
-        const rows = Math.max(4, Math.round((cfg.arrowDensity * (v.yMax - v.yMin)) / (v.xMax - v.xMin)));
+        // Rows from the shape of the plot, not of the numbers on it: a window
+        // three across and seven hundred up would otherwise ask for thousands.
+        const size = { width: 1200, height: 750 };
         const { arrows, maxSpeed } = arrowGrid(field.fn, {
-          xMin: v.xMin,
-          xMax: v.xMax,
-          yMin: v.yMin,
-          yMax: v.yMax,
+          ...v,
+          ...size,
           columns: Math.round(cfg.arrowDensity),
-          rows,
+          rows: Math.max(4, Math.round((cfg.arrowDensity * size.height) / size.width)),
           lengthMode: cfg.lengthMode,
         });
         layers.push({

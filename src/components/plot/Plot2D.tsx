@@ -8,6 +8,7 @@ import {
   type Transform,
   Transform as TransformClass,
 } from '../../plot/scene';
+import { wheelZooms } from '../../core/embed';
 import type { Viewport } from '../../core/types';
 
 export interface PlotHandle {
@@ -23,6 +24,10 @@ export interface PlotHandle {
    * how wide the axis labels turned out, neither of which the store can see.
    */
   plotAspect(): number | null;
+  /** The canvas's size, as something to compare: it changes when the box does. */
+  boxKey(): string;
+  /** Calls back once the plot has been redrawn at a new size; returns the way to stop. */
+  onResize(listener: () => void): () => void;
 }
 
 export interface PlotPointerEvent {
@@ -107,6 +112,13 @@ export const Plot2D = forwardRef<PlotHandle, Props>(function Plot2D(props, ref) 
     paint();
   }, [paint, scene]);
 
+  /* After the paint, in this order, because what a listener wants to know is
+   * the shape of the plot area, and that is only settled by drawing it. */
+  const resizeListeners = useRef(new Set<() => void>());
+  useEffect(() => {
+    if (size.width > 0 && size.height > 0) resizeListeners.current.forEach((listener) => listener());
+  }, [size.width, size.height]);
+
   useImperativeHandle(
     ref,
     () => ({
@@ -124,6 +136,13 @@ export const Plot2D = forwardRef<PlotHandle, Props>(function Plot2D(props, ref) 
       plotAspect: () => {
         const box = transformRef.current?.box;
         return box && box.width > 0 ? box.height / box.width : null;
+      },
+      boxKey: () => `${size.width}×${size.height}`,
+      onResize: (listener) => {
+        resizeListeners.current.add(listener);
+        return () => {
+          resizeListeners.current.delete(listener);
+        };
       },
     }),
     [size.width, size.height, cursor],
@@ -143,7 +162,7 @@ export const Plot2D = forwardRef<PlotHandle, Props>(function Plot2D(props, ref) 
 
   const handleWheel = useCallback(
     (e: WheelEvent) => {
-      if (staticView || !onViewportChange) return;
+      if (staticView || !onViewportChange || !wheelZooms(e)) return;
       e.preventDefault();
       const p = toWorld(e.clientX, e.clientY);
       if (!p) return;

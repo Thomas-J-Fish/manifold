@@ -9,6 +9,7 @@ import { deserialiseProject, ProjectFormatError, serialiseProject, toCsv } from 
 import { defaultViewport, makeExpression, makeProject, makeTab, playbackSpeed } from '../src/core/defaults';
 import { MODES } from '../src/core/types';
 import { parseDelimited } from '../src/core/math/fitting';
+import { MEDIA } from '../src/core/physics/waves';
 
 describe('axis formatting', () => {
   it('never turns 10 into 1', () => {
@@ -91,6 +92,29 @@ describe('project files', () => {
     expect(loaded.tabs[2].monteCarlo.seed).toBe('abc123');
     expect(loaded.tabs[3].dynamics.r).toBeCloseTo(3.8271, 10);
     expect(loaded.tabs[0].expressions.some((e) => e.source === 'cos(x)/x')).toBe(true);
+  });
+
+  it('keeps the settings of every wave medium, and repairs a file that lost them', () => {
+    /* Only a string used to survive. The other four came back with a string's
+     * tension and density, which their speed formulas cannot read. */
+    for (const medium of MEDIA) {
+      const project = makeProject();
+      const tab = makeTab('waves');
+      const params = Object.fromEntries(medium.params.map((p) => [p.key, p.default * 1.25]));
+      tab.waves.world = { ...tab.waves.world, medium: medium.id, params };
+      project.tabs = [tab];
+      project.activeTabId = tab.id;
+
+      const world = deserialiseProject(serialiseProject(project)).project.tabs[0].waves.world;
+      expect(world.params).toEqual(params);
+      expect(medium.speed(world.params)).toBeCloseTo(medium.speed(params), 10);
+
+      const damaged = JSON.parse(serialiseProject(project));
+      damaged.tabs[0].waves.world.params = { tension: 40, density: 0.01 };
+      const repaired = deserialiseProject(JSON.stringify(damaged)).project.tabs[0].waves.world;
+      expect(Object.keys(repaired.params).sort()).toEqual(medium.params.map((p) => p.key).sort());
+      expect(medium.speed(repaired.params)).toBeGreaterThan(0);
+    }
   });
 
   it('tells a null that means something from a null that means damage', () => {

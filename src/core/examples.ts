@@ -1438,6 +1438,69 @@ export const EXAMPLES: Example[] = [
     },
   },
 
+  // ------------------------------------------------------------ number theory
+
+  {
+    id: 'carmichael-fools-fermat',
+    mode: 'number-theory',
+    title: 'The composite Fermat’s test cannot see',
+    blurb:
+      '561 = 3·11·17 passes Fermat’s test for every base coprime to it, so no number of rounds exposes it. Miller–Rabin takes one, and the panel counts how many bases each is fooled by.',
+    build: () => {
+      const tab = makeTab('number-theory', 'Carmichael');
+      tab.numberTheory = { ...tab.numberTheory, view: 'primes', primeView: 'test', candidate: 561, witnessBase: 2 };
+      return tab;
+    },
+  },
+  {
+    id: 'rsa-you-can-follow',
+    mode: 'number-theory',
+    title: 'RSA on numbers you can check by hand',
+    blurb:
+      'p = 61, q = 53, e = 17. Every intermediate is on screen — n, φ, λ, d — the message goes there and back, and then the key is broken by factoring n in front of you.',
+    build: () => {
+      const tab = makeTab('number-theory', 'RSA');
+      tab.numberTheory = { ...tab.numberTheory, view: 'rsa', p: 61, q: 53, e: 17, message: 65 };
+      return tab;
+    },
+  },
+  {
+    id: 'euclid-worst-case',
+    mode: 'number-theory',
+    title: 'The pair Euclid finds hardest',
+    blurb:
+      'Consecutive Fibonacci numbers are the worst case for the Euclidean algorithm — Lamé’s theorem — and the square tiling shows why: every quotient is 1, so nothing is ever removed quickly.',
+    build: () => {
+      const tab = makeTab('number-theory', 'Lamé');
+      tab.numberTheory = { ...tab.numberTheory, view: 'euclid', a: 6765, b: 4181 };
+      return tab;
+    },
+  },
+  {
+    id: 'zero-divisors',
+    mode: 'number-theory',
+    title: 'Where a ring stops being a field',
+    blurb:
+      'The multiplication table mod 12. The dimmed rows are the zero divisors — two non-zero numbers whose product is zero — and they are exactly the numbers sharing a factor with 12.',
+    build: () => {
+      const tab = makeTab('number-theory', 'Z/12');
+      tab.numberTheory = { ...tab.numberTheory, view: 'modular', modulus: 12, operation: 'multiply', generator: 5 };
+      return tab;
+    },
+  },
+  {
+    id: 'totient-landscape',
+    mode: 'number-theory',
+    title: 'The rays in Euler’s totient',
+    blurb:
+      'φ(n) plotted against n. The hard upper edge along n−1 is made entirely of primes; the rays below it at n/2 and n/3 are the numbers divisible by 2 and by 3. None of that is visible in the definition.',
+    build: () => {
+      const tab = makeTab('number-theory', 'Totient');
+      tab.numberTheory = { ...tab.numberTheory, view: 'patterns', pattern: 'landscape', landscape: 'phi', spiralCount: 8000 };
+      return tab;
+    },
+  },
+
   // --------------------------------------------------------------- algorithms
 
   {

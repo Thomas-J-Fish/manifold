@@ -23,6 +23,7 @@ import {
 import { analyseMechanics } from '../core/physics/analytic';
 import { Plot2D } from '../components/plot/Plot2D';
 import { usePlot2DRef } from '../components/shell/PlotContext';
+import { useSettingsShown } from '../components/shell/SettingsContext';
 import { SandboxLayout } from '../components/sandbox/SandboxLayout';
 import { ProbePlot, groupByUnit, type Trace } from '../components/sandbox/ProbePlot';
 import { AnalyticCard } from '../components/sandbox/AnalyticCard';
@@ -498,6 +499,7 @@ export function MechanicsSurface({ tab }: { tab: TabState }) {
   const setViewport = useStore((s) => s.setViewport);
   const commit = useStore((s) => s.commit);
   const plotRef = usePlot2DRef();
+  const settingsShown = useSettingsShown();
   const [pending, setPending] = useState<PendingBuild | null>(null);
   const dragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
 
@@ -810,7 +812,9 @@ export function MechanicsSurface({ tab }: { tab: TabState }) {
       storageKey="mechanics"
       canvas={
         <div className="flex h-full w-full flex-col">
-          <Toolbar tool={cfg.tool} onTool={(tool) => setMechanics({ tool })} pending={pending} />
+          {settingsShown && (
+            <Toolbar tool={cfg.tool} onTool={(tool) => setMechanics({ tool })} pending={pending} />
+          )}
           <div className="relative min-h-0 flex-1">
             <Plot2D
               ref={plotRef}

@@ -9,7 +9,7 @@ import { IconPause, IconPlay, IconSkipBack, IconStepForward } from '../ui/Icons'
  * Two decimals is right for a ten-second sweep and useless for an eighty
  * millisecond one, where it shows "0.00" for the whole run. The number of
  * decimals follows the span being scrubbed. */
-function formatClock(t: number, span: number): string {
+export function formatClock(t: number, span: number): string {
   const digits = span >= 2 ? 2 : span >= 0.02 ? 4 : span >= 0.0002 ? 6 : 8;
   return t.toFixed(digits);
 }
@@ -25,7 +25,7 @@ function formatClock(t: number, span: number): string {
  * project saved with any value still shows that value selected. */
 const SPEED_LADDER = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 4];
 
-function formatSpeed(v: number): string {
+export function formatSpeed(v: number): string {
   if (v >= 1) return `${Number(v.toPrecision(3))}×`;
   const slow = 1 / v;
   return `${Number(slow.toPrecision(3))}× slow`;

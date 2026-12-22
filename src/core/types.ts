@@ -32,6 +32,7 @@ export type TabMode =
   | 'thermodynamics'
   | 'geometry'
   | 'algorithms'
+  | 'number-theory'
   | 'loan';
 
 /* Subject areas, for the two-level pickers.
@@ -279,6 +280,16 @@ export const MODES: ModeInfo[] = [
     blurb: 'Compass and straightedge, conics from focus and directrix, transformations, and figures that hold together when you drag them.',
     surface: '2d',
     supportsTimeline: false,
+  },
+  {
+    id: 'number-theory',
+    category: 'mathematics',
+    name: 'Number Theory & Cryptography',
+    short: 'Numbers',
+    blurb:
+      'Modular arithmetic you can read off a table, Euclid as a sequence of divisions, primality tests with their working shown, RSA on numbers small enough to follow, and the patterns the integers make.',
+    surface: '2d',
+    supportsTimeline: true,
   },
   {
     id: 'algorithms',
@@ -757,6 +768,43 @@ export interface GeometryConfig {
   showConicDetail: boolean;
 }
 
+export interface NumberTheoryConfig {
+  view: 'modular' | 'euclid' | 'primes' | 'rsa' | 'patterns';
+
+  /* Modular arithmetic. Every number here is small on purpose: the table is
+   * meant to be read, and beyond about forty rows it is a texture. */
+  modulus: number;
+  operation: 'multiply' | 'add' | 'power';
+  /** The element whose powers and order the panel works out. */
+  generator: number;
+  showUnits: boolean;
+
+  /** Euclid: the pair whose gcd is being taken. */
+  a: number;
+  b: number;
+
+  /** Primes: which of the three things this view is doing. */
+  primeView: 'sieve' | 'test' | 'factor';
+  sieveLimit: number;
+  candidate: number;
+  witnessBase: number;
+
+  /* RSA. Stored as numbers because that is what the sliders and boxes carry;
+   * the arithmetic is done in bigint, where it is exact. */
+  p: number;
+  q: number;
+  e: number;
+  message: number;
+  revealPrivate: boolean;
+
+  /** Patterns: which picture, and how much of it. */
+  pattern: 'ulam' | 'residues' | 'landscape';
+  spiralCount: number;
+  landscape: 'tau' | 'sigma' | 'phi' | 'omega';
+  /** Overlay a quadratic's values on the spiral — the prime-rich diagonals. */
+  showQuadratic: boolean;
+}
+
 export interface AlgorithmsConfig {
   family: import('./cs/algorithms').Family;
   /** Which algorithm in that family, or 'custom' for code with no catalogue entry. */
@@ -937,6 +985,7 @@ export interface TabState {
   thermodynamics: ThermoConfig;
   geometry: GeometryConfig;
   algorithms: AlgorithmsConfig;
+  numberTheory: NumberTheoryConfig;
   loan: LoanConfig;
 }
 

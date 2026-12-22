@@ -2,6 +2,10 @@
 # The same policy the build injects as a meta tag, but as real headers, which
 # is stricter — a meta tag cannot express frame-ancestors and arrives after the
 # parser has already started.
+#
+# frame-ancestors 'none' stops any other page from showing a scene with
+# ?embed=1. To embed scenes from a host that reads this file, name the site
+# they will be on there instead.
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   Referrer-Policy: no-referrer

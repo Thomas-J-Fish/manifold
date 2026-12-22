@@ -17,6 +17,7 @@ import {
   type OptimisationConfig,
   type GeometryConfig,
   type AlgorithmsConfig,
+  type NumberTheoryConfig,
   type LoanConfig,
   type ReactionsConfig,
   type ThermoConfig,
@@ -534,6 +535,36 @@ export function defaultOptimisation(): OptimisationConfig {
   };
 }
 
+export function defaultNumberTheory(): NumberTheoryConfig {
+  return {
+    view: 'modular',
+    /* 12 rather than a prime: the interesting thing about a multiplication
+     * table is the zero divisors, and a prime modulus has none to show. */
+    modulus: 12,
+    operation: 'multiply',
+    generator: 5,
+    showUnits: true,
+    // 1071 and 462 — the pair the Euclidean algorithm is taught with.
+    a: 1071,
+    b: 462,
+    primeView: 'sieve',
+    sieveLimit: 200,
+    // 561, the smallest Carmichael number: Fermat's test cannot see it.
+    candidate: 561,
+    witnessBase: 2,
+    // The textbook key, small enough that every intermediate fits on screen.
+    p: 61,
+    q: 53,
+    e: 17,
+    message: 65,
+    revealPrivate: true,
+    pattern: 'ulam',
+    spiralCount: 10_000,
+    landscape: 'tau',
+    showQuadratic: false,
+  };
+}
+
 export function defaultAlgorithms(): AlgorithmsConfig {
   return {
     family: 'sort',
@@ -829,6 +860,8 @@ const VIEWPORT_BY_MODE: Record<TabMode, Viewport> = {
   // Overwritten on every frame by the visualiser, which knows how many bars or
   // how wide a map it is drawing; this is only what the first paint uses.
   algorithms: { xMin: -0.5, xMax: 30.5, yMin: 0, yMax: 110 },
+  // As with algorithms: replaced by the view's own framing on the first paint.
+  'number-theory': { xMin: -0.5, xMax: 12.5, yMin: -0.5, yMax: 12.5 },
   statistics: { xMin: -4.2, xMax: 4.2, yMin: -0.045, yMax: 0.48 },
   'linear-algebra': { xMin: -5.6, xMax: 5.6, yMin: -3.5, yMax: 3.5 },
   'monte-carlo': { xMin: 0, xMax: 1, yMin: 0, yMax: 200 },
@@ -886,6 +919,9 @@ const TIMELINE_MAX_BY_MODE: Partial<Record<TabMode, number>> = {
    * to follow a sort of twenty-odd elements and short enough that nobody waits
    * for a graph search to finish; the speed control does the rest. */
   algorithms: 30,
+  // The sieve animates one prime's pass per frame; twenty seconds is enough
+  // to watch two hundred numbers being struck out without anybody waiting.
+  'number-theory': 20,
 };
 
 /**
@@ -971,6 +1007,7 @@ export function makeTab(mode: TabMode = 'graphing', name?: string): TabState {
     reactions: defaultReactions(),
     geometry: defaultGeometry(),
     algorithms: defaultAlgorithms(),
+    numberTheory: defaultNumberTheory(),
     loan: defaultLoan(),
     thermodynamics: defaultThermo(),
   };
@@ -978,6 +1015,7 @@ export function makeTab(mode: TabMode = 'graphing', name?: string): TabState {
 
 const NAME_BY_MODE: Record<TabMode, string> = {
   algorithms: 'Algorithm',
+  'number-theory': 'Numbers',
   optimisation: 'Optimise',
   reactions: 'Reaction',
   geometry: 'Figure',

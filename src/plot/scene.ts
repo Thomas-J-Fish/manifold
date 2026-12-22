@@ -876,11 +876,14 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, tr: Transform, t
       ctx.fill();
       ctx.stroke();
       if (layer.label) {
-        const [ox, oy] = layer.offset ?? [8, -8];
         ctx.font = AXIS_FONT;
+        const m = ctx.measureText(layer.label);
+        const [askedX, askedY] = layer.offset ?? [8, -8];
+        const { left, top, width, height } = tr.box;
+        const ox = labelOffset(x, askedX, m.width + 5, left, left + width);
+        const oy = labelOffset(y, askedY, 9, top, top + height);
         ctx.textAlign = ox < 0 ? 'right' : 'left';
         ctx.textBaseline = 'middle';
-        const m = ctx.measureText(layer.label);
         ctx.fillStyle = theme.legendBackground;
         roundRect(ctx, x + ox - (ox < 0 ? m.width + 5 : 3), y + oy - 9, m.width + 8, 18, 4);
         ctx.fill();
@@ -891,6 +894,20 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, tr: Transform, t
     }
   }
   ctx.globalAlpha = 1;
+}
+
+/**
+ * Which side of its marker a label goes, along one axis.
+ *
+ * The side asked for, unless the label would run off the edge of the plot
+ * there and would fit on the other, so that a load hanging at the end of a
+ * bench still says what it weighs. `reach` is how far the label extends beyond
+ * its offset. A marker that is itself outside the plot takes its label with it.
+ */
+export function labelOffset(at: number, offset: number, reach: number, lo: number, hi: number): number {
+  const fits = (o: number) => (o < 0 ? at + o - reach >= lo : at + o + reach <= hi);
+  if (at < lo || at > hi || fits(offset) || !fits(-offset)) return offset;
+  return -offset;
 }
 
 const canvasCache = new WeakMap<ImageData, HTMLCanvasElement>();

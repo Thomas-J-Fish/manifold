@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { isEmbedded } from '../core/embed';
 import { useStore } from '../core/store';
 import { SERIES_COLOURS, type ElementProperty, type TabState } from '../core/types';
 import {
@@ -41,7 +42,12 @@ import { toCsv } from '../core/serialize';
  * focus and tooltips to arrive back where the browser started.
  */
 
+/* The narrowest a cell gets before the table scrolls sideways instead. A
+ * lesson's box is narrower than any window, and there the whole table at a
+ * smaller size beats most of it at this one: what would be out of sight is the
+ * halogens and the noble gases. */
 const CELL_MIN = 30;
+const CELL_MIN_LESSON = 22;
 
 function colourFor(element: Element, property: ElementProperty, range: { lo: number; hi: number } | null): string {
   if (property === 'category') return CATEGORY_COLOURS[element.category] ?? '#64748b';
@@ -467,7 +473,7 @@ function Table({
     <div
       className="grid gap-[2px]"
       style={{
-        gridTemplateColumns: `repeat(18, minmax(${CELL_MIN}px, 1fr))`,
+        gridTemplateColumns: `repeat(18, minmax(${isEmbedded() ? CELL_MIN_LESSON : CELL_MIN}px, 1fr))`,
         gridTemplateRows: 'repeat(7, auto) 10px repeat(2, auto)',
       }}
       role="grid"
