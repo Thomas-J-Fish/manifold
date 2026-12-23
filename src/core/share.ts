@@ -15,7 +15,7 @@
 
 import { makeProject, makeTab, uid } from './defaults';
 import { deserialiseProject, serialiseProject, type LoadResult } from './serialize';
-import type { ProjectFile, TabState } from './types';
+import type { ProjectFile, TabMode, TabState } from './types';
 
 const AUTOSAVE_KEY = 'manifold.session.v1';
 const SHARE_PREFIX = '#p=';
@@ -69,14 +69,13 @@ const hasCompression = () => typeof CompressionStream === 'function';
 /**
  * Compresses text with raw deflate where the browser has it.
  *
- * A Manifold project is extremely repetitive JSON — every tab carries every
- * mode's settings — so deflate takes it down by roughly nine tenths, which is
- * the difference between a shareable link and one that will not fit in a
- * message. The `1` or `0` prefix records which of the two encodings was used,
- * so a link made in one browser opens in another.
+ * A Manifold project is extremely repetitive JSON, so deflate takes it down by
+ * roughly nine tenths, which is the difference between a shareable link and one
+ * that will not fit in a message. The `1` or `0` prefix records which of the
+ * two encodings was used, so a link made in one browser opens in another.
  */
 export async function encodeProject(project: ProjectFile): Promise<string> {
-  const text = serialiseProject(project);
+  const text = serialiseProject({ ...project, tabs: project.tabs.map(withoutUntouched) });
   const bytes = new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
   if (!hasCompression()) return `0${toBase64Url(bytes)}`;
   const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
@@ -92,6 +91,35 @@ export async function decodeProject(payload: string): Promise<string> {
   }
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
   return new TextDecoder().decode(await through(stream));
+}
+
+/** The settings a tab's own mode reads, where the two names differ. */
+const OWN: Partial<Record<TabMode, keyof TabState>> = {
+  'linear-algebra': 'linalg',
+  'monte-carlo': 'monteCarlo',
+  'number-theory': 'numberTheory',
+};
+
+/** Every mode's settings, and nothing that belongs to the tab as a whole. */
+const SHARED = new Set(['viewport', 'camera', 'timeline', 'axes', 'expressions', 'parameters']);
+
+/**
+ * A tab without the settings of modes it has never been.
+ *
+ * Every tab carries every mode's settings, so that changing its mode and back
+ * loses nothing. In a link that is two dozen blocks nobody has touched, and it
+ * grows with every mode added. Opening a file fills in whatever is missing with
+ * the defaults, which is what these are, so they need not be sent.
+ */
+function withoutUntouched(tab: TabState): TabState {
+  const fresh = makeTab(tab.mode);
+  const own = OWN[tab.mode] ?? tab.mode;
+  return Object.fromEntries(
+    Object.entries(tab).filter(
+      ([key, value]) =>
+        key === own || SHARED.has(key) || typeof value !== 'object' || canonical(value) !== canonical(fresh[key as keyof TabState]),
+    ),
+  ) as unknown as TabState;
 }
 
 // ------------------------------------------------------------------ links

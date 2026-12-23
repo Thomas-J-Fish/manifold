@@ -48,6 +48,13 @@ import type {
   NumberTheoryConfig,
   LoanConfig,
   ReactionsConfig,
+  MachinesConfig,
+  MagnetsConfig,
+  RaysConfig,
+  ForcesConfig,
+  RipplesConfig,
+  NuclearConfig,
+  HeatConfig,
   ThermoConfig,
   StatisticsConfig,
   TabMode,
@@ -178,6 +185,13 @@ interface AppState {
   setNumberTheory: (patch: Partial<NumberTheoryConfig>) => void;
   setLoan: (patch: Partial<LoanConfig>) => void;
   setThermo: (patch: Partial<ThermoConfig>) => void;
+  setMagnets: (patch: Partial<MagnetsConfig>) => void;
+  setMachines: (patch: Partial<MachinesConfig>) => void;
+  setRays: (patch: Partial<RaysConfig>) => void;
+  setForces: (patch: Partial<ForcesConfig>) => void;
+  setRipples: (patch: Partial<RipplesConfig>) => void;
+  setNuclear: (patch: Partial<NuclearConfig>) => void;
+  setHeat: (patch: Partial<HeatConfig>) => void;
 
   // --- chrome
   setSidebar: (patch: { width?: number; collapsed?: boolean }) => void;
@@ -742,6 +756,48 @@ export const useStore = create<AppState>((set, get) => ({
         ...t,
         thermodynamics: { ...t.thermodynamics, ...patch },
       })),
+      dirty: true,
+    })),
+
+  setMagnets: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({ ...t, magnets: { ...t.magnets, ...patch } })),
+      dirty: true,
+    })),
+
+  setHeat: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({ ...t, heat: { ...t.heat, ...patch } })),
+      dirty: true,
+    })),
+
+  setNuclear: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({ ...t, nuclear: { ...t.nuclear, ...patch } })),
+      dirty: true,
+    })),
+
+  setRipples: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({ ...t, ripples: { ...t.ripples, ...patch } })),
+      dirty: true,
+    })),
+
+  setForces: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({ ...t, forces: { ...t.forces, ...patch } })),
+      dirty: true,
+    })),
+
+  setRays: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({ ...t, rays: { ...t.rays, ...patch } })),
+      dirty: true,
+    })),
+
+  setMachines: (patch) =>
+    set((s) => ({
+      project: replaceTab(s.project, s.project.activeTabId, (t) => ({ ...t, machines: { ...t.machines, ...patch } })),
       dirty: true,
     })),
 

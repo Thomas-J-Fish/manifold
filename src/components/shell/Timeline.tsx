@@ -10,7 +10,7 @@ import { IconPause, IconPlay, IconSkipBack, IconStepForward } from '../ui/Icons'
  * millisecond one, where it shows "0.00" for the whole run. The number of
  * decimals follows the span being scrubbed. */
 export function formatClock(t: number, span: number): string {
-  const digits = span >= 2 ? 2 : span >= 0.02 ? 4 : span >= 0.0002 ? 6 : 8;
+  const digits = span >= 2 ? 2 : span >= 0.2 ? 3 : span >= 0.02 ? 4 : span >= 0.0002 ? 6 : 8;
   return t.toFixed(digits);
 }
 

@@ -24,6 +24,13 @@ import { WavesPanel, WavesSurface, wavesCsv } from './WavesMode';
 import { SignalsPanel, SignalsSurface, signalsCsv } from './SignalsMode';
 import { OptimisationPanel, OptimisationSurface, optimisationCsv } from './OptimisationMode';
 import { ReactionsPanel, ReactionsSurface, reactionsCsv } from './ReactionsMode';
+import { MagnetsPanel, MagnetsSurface, magnetsCsv } from './MagnetsMode';
+import { MachinesPanel, MachinesSurface, machinesCsv } from './MachinesMode';
+import { RaysPanel, RaysSurface, raysCsv } from './RaysMode';
+import { HeatPanel, HeatSurface, heatCsv } from './HeatMode';
+import { NuclearPanel, NuclearSurface, nuclearCsv } from './NuclearMode';
+import { RipplesPanel, RipplesSurface, ripplesCsv } from './RipplesMode';
+import { ForcesPanel, ForcesSurface, forcesCsv } from './ForcesMode';
 import { ThermodynamicsPanel, ThermodynamicsSurface, thermoCsv } from './ThermodynamicsMode';
 import { GeometryPanel, GeometrySurface, geometryCsv } from './GeometryMode';
 import { AlgorithmsPanel, AlgorithmsSurface, algorithmsCsv } from './AlgorithmsMode';
@@ -48,6 +55,13 @@ export const MODE_REGISTRY: Record<TabMode, ModeModule> = {
   fitting: { Panel: FittingPanel, Surface: FittingSurface, toCsv: fittingCsv },
   mechanics: { Panel: MechanicsPanel, Surface: MechanicsSurface, toCsv: mechanicsCsv },
   circuits: { Panel: CircuitPanel, Surface: CircuitSurface, toCsv: circuitsCsv },
+  magnets: { Panel: MagnetsPanel, Surface: MagnetsSurface, toCsv: magnetsCsv },
+  machines: { Panel: MachinesPanel, Surface: MachinesSurface, toCsv: machinesCsv },
+  rays: { Panel: RaysPanel, Surface: RaysSurface, toCsv: raysCsv },
+  heat: { Panel: HeatPanel, Surface: HeatSurface, toCsv: heatCsv },
+  nuclear: { Panel: NuclearPanel, Surface: NuclearSurface, toCsv: nuclearCsv },
+  ripples: { Panel: RipplesPanel, Surface: RipplesSurface, toCsv: ripplesCsv },
+  forces: { Panel: ForcesPanel, Surface: ForcesSurface, toCsv: forcesCsv },
   quantum: { Panel: QuantumPanel, Surface: QuantumSurface, toCsv: quantumCsv },
   chemistry: { Panel: ChemistryPanel, Surface: ChemistrySurface, toCsv: () => chemistryCsv() },
   waves: { Panel: WavesPanel, Surface: WavesSurface, toCsv: wavesCsv },

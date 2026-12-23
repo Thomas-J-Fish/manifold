@@ -36,7 +36,23 @@ export type Value =
   | { kind: 'circle'; c: Pt; r: number }
   | { kind: 'conic'; focus: Pt; foot: Pt; normal: Pt; distance: number; e: number }
   | { kind: 'polygon'; points: Pt[] }
+  /** Joined up in order, and not closed. */
+  | { kind: 'path'; points: Pt[] }
+  | Measure
   | { kind: 'invalid'; why: string };
+
+/** A number read off the figure, and where to write it. */
+export interface Measure {
+  kind: 'measure';
+  what: 'length' | 'angle' | 'bearing' | 'area';
+  /** In the figure's own units, or degrees. */
+  value: number;
+  at: Pt;
+  /** For a length: which way is off the line, so the number does not sit on it. */
+  aside?: Pt;
+  /** For an angle or a bearing: where it is and which way round it was measured, in radians. */
+  arc?: { c: Pt; from: number; sweep: number };
+}
 
 export type GeoKind =
   // sources
@@ -56,6 +72,17 @@ export type GeoKind =
   | 'midpoint'
   | 'bisector'
   | 'angleBisector'
+  // arrows and journeys
+  | 'vector'
+  | 'resultant'
+  | 'part'
+  | 'path'
+  | 'trail'
+  // read off the figure
+  | 'length'
+  | 'angle'
+  | 'bearing'
+  | 'area'
   // transformations
   | 'reflect'
   | 'rotate'
@@ -78,8 +105,11 @@ export interface GeoObject {
    * rotation angle in degrees, a dilation factor, a radius, an eccentricity.
    */
   value?: number;
-  /** Which of two intersections, ordered stably. */
+  /** Which of two intersections, ordered stably; for a part of an arrow, the part
+   * across or the part up; for the length of a line, which side it is written. */
   branch?: 0 | 1;
+  /** Drawn broken, for a line that is only there to help. */
+  dashed?: boolean;
   label: string;
   colour: string;
   visible: boolean;
@@ -351,7 +381,7 @@ const asLine = (v: Value | undefined): { a: Pt; b: Pt; span: Span } | null =>
   v && v.kind === 'line' ? v : null;
 /** A line-like or circle-like parent, for the things that accept either. */
 const asPath = (v: Value | undefined) =>
-  v && (v.kind === 'line' || v.kind === 'circle' || v.kind === 'conic') ? v : null;
+  v && (v.kind === 'line' || v.kind === 'circle' || v.kind === 'conic' || v.kind === 'path') ? v : null;
 
 /**
  * Evaluates the whole construction.
@@ -396,7 +426,7 @@ export function evaluate(construction: Construction): EvalResult {
     stack.pop();
     const value = cyclic.has(id)
       ? invalid('This depends on itself, directly or through a chain of objects.')
-      : compute(object, (pid) => values.get(pid));
+      : compute(object, (pid) => values.get(pid), (pid) => byId.get(pid));
     values.set(id, value);
     if (value.kind === 'invalid') problems.push({ id, why: value.why });
     state.set(id, 'done');
@@ -407,7 +437,7 @@ export function evaluate(construction: Construction): EvalResult {
   return { values, problems, order };
 }
 
-function compute(o: GeoObject, get: (id: string) => Value | undefined): Value {
+function compute(o: GeoObject, get: (id: string) => Value | undefined, object: (id: string) => GeoObject | undefined): Value {
   const p = o.parents.map(get);
   const missing = (n: number) => p.length < n || p.slice(0, n).some((v) => !v || v.kind === 'invalid');
 
@@ -422,7 +452,7 @@ function compute(o: GeoObject, get: (id: string) => Value | undefined): Value {
     case 'pointOn': {
       if (missing(1)) return invalid('Needs a path to sit on.');
       const path = asPath(p[0]);
-      if (!path) return invalid('Needs a line, circle or conic to sit on.');
+      if (!path) return invalid('Needs a line, circle, path or conic to sit on.');
       return { kind: 'point', p: pointAlong(path, o.value ?? 0.5) };
     }
 
@@ -508,6 +538,91 @@ function compute(o: GeoObject, get: (id: string) => Value | undefined): Value {
       const dir = len(sum) < 1e-9 ? perp(u) : sum;
       if (len(dir) < 1e-12) return invalid('The arms are on top of each other.');
       return { kind: 'line', a: vertex, b: add(vertex, dir), span: 'line' };
+    }
+
+    case 'vector': {
+      if (missing(2)) return invalid('Needs two points, tail first.');
+      const a = asPoint(p[0]);
+      const b = asPoint(p[1]);
+      if (!a || !b) return invalid('Needs two points, tail first.');
+      if (distance(a, b) < 1e-12) return invalid('Both ends are in the same place.');
+      return { kind: 'line', a, b, span: 'segment' };
+    }
+
+    case 'resultant': {
+      // Every arrow added on, starting from the tail of the first.
+      if (missing(2)) return invalid('Needs at least two arrows.');
+      const arrows = p.map((v) => asLine(v));
+      const first = arrows[0];
+      if (!first || arrows.some((v) => !v)) return invalid('Only arrows can be added.');
+      const tip = arrows.reduce((at, v) => add(at, sub(v!.b, v!.a)), first.a);
+      if (distance(first.a, tip) < 1e-9) return invalid('They cancel: the resultant is zero.');
+      return { kind: 'line', a: first.a, b: tip, span: 'segment' };
+    }
+
+    case 'part': {
+      if (missing(1)) return invalid('Needs an arrow to split.');
+      const v = asLine(p[0]);
+      if (!v) return invalid('Needs an arrow to split.');
+      const corner = { x: v.b.x, y: v.a.y };
+      const [a, b] = o.branch === 1 ? [corner, v.b] : [v.a, corner];
+      if (distance(a, b) < 1e-9) return invalid('There is no part in this direction.');
+      return { kind: 'line', a, b, span: 'segment' };
+    }
+
+    case 'path': {
+      const points = p.map((v) => asPoint(v));
+      if (points.length < 2 || points.some((q) => !q)) return invalid('A path needs at least two points.');
+      return { kind: 'path', points: points as Pt[] };
+    }
+
+    case 'trail': {
+      // How much of a path has been covered by the point that is on it.
+      if (missing(2)) return invalid('Needs a path and a point on it.');
+      const path = p[0]!;
+      const runner = object(o.parents[1]);
+      if (path.kind !== 'path' || runner?.kind !== 'pointOn' || runner.parents[0] !== o.parents[0]) return invalid('Needs a path and a point on it.');
+      return { kind: 'path', points: upTo(path.points, runner.value ?? 0.5) };
+    }
+
+    case 'length': {
+      if (missing(1)) return invalid('Needs something with a length.');
+      const v = p[0]!;
+      if (v.kind === 'line') {
+        const d = sub(v.b, v.a);
+        return { kind: 'measure', what: 'length', value: len(d), at: mul(add(v.a, v.b), 0.5), aside: mul(norm(perp(d)), o.branch === 1 ? -1 : 1) };
+      }
+      if (v.kind === 'path') return { kind: 'measure', what: 'length', value: pathLength(v.points), at: v.points[v.points.length - 1], aside: { x: 0, y: -1.3 } };
+      if (v.kind === 'polygon') return { kind: 'measure', what: 'length', value: polygonPerimeter(v.points), at: middleOf(v.points) };
+      if (v.kind === 'circle') return { kind: 'measure', what: 'length', value: 2 * Math.PI * v.r, at: { x: v.c.x, y: v.c.y - v.r }, aside: { x: 0, y: -1 } };
+      return invalid('This has no length.');
+    }
+
+    case 'area': {
+      if (missing(1)) return invalid('Needs a shape.');
+      const v = p[0]!;
+      if (v.kind === 'polygon') return { kind: 'measure', what: 'area', value: Math.abs(polygonArea(v.points)), at: middleOf(v.points) };
+      if (v.kind === 'circle') return { kind: 'measure', what: 'area', value: Math.PI * v.r * v.r, at: v.c, aside: { x: 0, y: 1 } };
+      return invalid('Only a closed shape has an area.');
+    }
+
+    case 'angle': {
+      if (missing(3)) return invalid('Needs three points, with the corner second.');
+      const [a, c, b] = p.map((v) => asPoint(v));
+      if (!a || !c || !b) return invalid('Needs three points, with the corner second.');
+      if (distance(a, c) < 1e-12 || distance(b, c) < 1e-12) return invalid('An arm of this angle has no length.');
+      const from = Math.atan2(a.y - c.y, a.x - c.x);
+      const sweep = turn(Math.atan2(b.y - c.y, b.x - c.x) - from);
+      return { kind: 'measure', what: 'angle', value: (Math.abs(sweep) * 180) / Math.PI, at: c, arc: { c, from, sweep } };
+    }
+
+    case 'bearing': {
+      if (missing(2)) return invalid('Needs two points: from, then to.');
+      const [a, b] = p.map((v) => asPoint(v));
+      if (!a || !b || distance(a, b) < 1e-12) return invalid('Needs two different points: from, then to.');
+      // Clockwise from north, all the way round.
+      const round = ((Math.atan2(b.x - a.x, b.y - a.y) * 180) / Math.PI + 360) % 360;
+      return { kind: 'measure', what: 'bearing', value: round, at: a, arc: { c: a, from: Math.PI / 2, sweep: (-round * Math.PI) / 180 } };
     }
 
     case 'reflect': {
@@ -602,7 +717,8 @@ function mapValue(v: Value, f: (p: Pt) => Pt): Value {
       return { kind: 'circle', c, r: distance(c, rim) };
     }
     case 'polygon':
-      return { kind: 'polygon', points: v.points.map(f) };
+    case 'path':
+      return { kind: v.kind, points: v.points.map(f) };
     case 'conic': {
       const focus = f(v.focus);
       const foot = f(v.foot);
@@ -644,6 +760,10 @@ export function pointAlong(path: Value, t: number): Pt {
     if (path.span === 'segment') return add(path.a, mul(d, u));
     if (path.span === 'ray') return add(path.a, mul(d, u * 2));
     return add(path.a, mul(d, (u - 0.5) * 4));
+  }
+  if (path.kind === 'path' && path.points.length) {
+    const some = upTo(path.points, u);
+    return some[some.length - 1];
   }
   if (path.kind === 'polygon' && path.points.length) {
     const n = path.points.length;
@@ -741,6 +861,38 @@ export function polygonArea(points: Pt[]): number {
     total += cross(a, b);
   }
   return total / 2;
+}
+
+export const pathLength = (points: Pt[]): number => points.reduce((sum, p, i) => sum + (i ? distance(points[i - 1], p) : 0), 0);
+
+/** The first part of a path, up to this share of its whole length. */
+export function upTo(points: Pt[], share: number): Pt[] {
+  let left = Math.max(0, Math.min(1, share)) * pathLength(points);
+  const out = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const step = distance(points[i - 1], points[i]);
+    if (step >= left) {
+      out.push(add(points[i - 1], mul(sub(points[i], points[i - 1]), step ? left / step : 0)));
+      return out;
+    }
+    out.push(points[i]);
+    left -= step;
+  }
+  return out;
+}
+
+/** The middle of the corners of a shape: near enough to its middle to write in. */
+const middleOf = (points: Pt[]): Pt => mul(points.reduce(add, { x: 0, y: 0 }), 1 / points.length);
+
+/** An angle brought to between minus half a turn and half a turn. */
+const turn = (a: number): number => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+
+/** Whether an object is an arrow: drawn as one, or the image of one. */
+export function isArrow(o: GeoObject, all: GeoObject[]): boolean {
+  if (o.kind === 'vector' || o.kind === 'resultant' || o.kind === 'part') return true;
+  if (o.kind !== 'translate' && o.kind !== 'rotate' && o.kind !== 'reflect' && o.kind !== 'dilate') return false;
+  const parent = all.find((v) => v.id === o.parents[0]);
+  return !!parent && parent.id !== o.id && isArrow(parent, all.filter((v) => v.id !== o.id));
 }
 
 export const polygonPerimeter = (points: Pt[]): number => {
@@ -859,9 +1011,10 @@ function distanceToValue(v: Value, at: Pt): number {
       const clamped = v.span === 'line' ? t : v.span === 'ray' ? Math.max(0, t) : Math.max(0, Math.min(1, t));
       return distance(add(v.a, mul(sub(v.b, v.a), clamped)), at);
     }
+    case 'path':
     case 'polygon': {
       let best = Infinity;
-      for (let i = 0; i < v.points.length; i++) {
+      for (let i = 0; i < v.points.length - (v.kind === 'path' ? 1 : 0); i++) {
         const a = v.points[i];
         const b = v.points[(i + 1) % v.points.length];
         const t = Math.max(0, Math.min(1, parameterOn({ a, b }, at)));

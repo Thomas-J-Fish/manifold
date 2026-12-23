@@ -103,6 +103,23 @@ describe('whether a scene has a clock to offer', () => {
       });
     expect(usesClock(gas('box'))).toBe(true);
     expect(usesClock(gas('cycle'))).toBe(false);
+
+    const machine = (view: TabState['machines']['view']) =>
+      tabWith('machines', (t) => {
+        t.machines.view = view;
+      });
+    expect(usesClock(machine('coil'))).toBe(true);
+    expect(usesClock(machine('wire'))).toBe(false);
+
+    const light = (view: TabState['rays']['view'], showFronts = false) =>
+      tabWith('rays', (t) => {
+        t.rays.view = view;
+        t.rays.showFronts = showFronts;
+      });
+    expect(usesClock(light('earth'))).toBe(true);
+    expect(usesClock(light('board'))).toBe(false);
+    expect(usesClock(light('board', true))).toBe(true);
+    expect(usesClock(light('lens', true))).toBe(false);
   });
 
   it('never hides the clock from an example that opens already playing', () => {

@@ -259,6 +259,40 @@ async function main() {
   const bench = await canvasHasContent(page);
   check('the mechanics sandbox renders in the browser', bench.ok, bench.reason);
 
+  /* Two trolleys collide: what the table says has to balance, and the energy
+   * that goes missing from the motion has to turn up in the thermal store. */
+  {
+    await page.click('button[data-menu="Help"]');
+    await page.click('button[data-command="help.examples"]');
+    await page.waitForSelector('[data-example-category]');
+    const open = async (selector) => {
+      const button = page.locator(selector).first();
+      if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+      await page.waitForTimeout(150);
+    };
+    for (const category of await page.locator('[data-example-category]').all()) {
+      if (await page.locator('[data-example-group="mechanics"]').count()) break;
+      await category.click();
+      await page.waitForTimeout(150);
+    }
+    await open('[data-example-group="mechanics"]');
+    await page.click('button[data-example="colliding-trolleys"]');
+    await page.waitForSelector('[data-impact-table]', { timeout: 15000 });
+    const cells = await page.locator('[data-impact-table] tbody tr:last-child td').allInnerTexts();
+    check('momentum is the same before and after a collision', cells.length === 3 && cells[1] === cells[2] && cells[1] === '5.00', cells.join(' | '));
+    const store = async (name) => Number(await page.locator(`[data-store="${name}"]`).first().getAttribute('data-joules'));
+    const [kinetic, thermal, total] = [await store('kinetic'), await store('thermal'), await store('total')];
+    check(
+      'and the kinetic energy it costs is in the thermal store',
+      Math.abs(kinetic - 5.5) < 1e-6 && Math.abs(thermal - 4) < 1e-6 && Math.abs(total - 9.5) < 1e-6,
+      `${kinetic} + ${thermal} = ${total}`,
+    );
+    // Out of the way again: the rest of this file counts tabs.
+    await page.click('button[data-menu="Tab"]');
+    await page.click('button[data-command="tab.close"]');
+    await page.waitForTimeout(300);
+  }
+
   await page.click('button[data-menu="Help"]');
   await page.click('button[data-command="help.about"]');
   await page.waitForTimeout(400);
@@ -267,7 +301,7 @@ async function main() {
   await page.keyboard.press('Escape');
 
   step('Every mode opens');
-  for (const id of ['statistics', 'linear-algebra', 'monte-carlo', 'calculus', 'dynamics', 'fields', 'fitting', 'circuits', 'quantum', 'chemistry', 'waves', 'signals', 'optimisation', 'reactions', 'thermodynamics', 'geometry', 'algorithms', 'number-theory', 'loan']) {
+  for (const id of ['statistics', 'linear-algebra', 'monte-carlo', 'calculus', 'dynamics', 'fields', 'fitting', 'circuits', 'magnets', 'machines', 'rays', 'heat', 'nuclear', 'ripples', 'forces', 'quantum', 'chemistry', 'waves', 'signals', 'optimisation', 'reactions', 'thermodynamics', 'geometry', 'algorithms', 'number-theory', 'loan']) {
     await selectMode(page, id);
     const result = await canvasHasContent(page);
     check(`${id} renders`, result.ok, result.reason);
@@ -550,6 +584,35 @@ async function main() {
     await page.waitForTimeout(600);
   }
 
+  step('A graph of something, rather than of x and y');
+  {
+    await selectMode(page, 'graphing');
+    await page.locator('button', { hasText: /^Axes and key$/i }).click();
+    await page.fill('[data-testid="x-axis-name"]', 'time (s)');
+    await page.fill('[data-testid="y-axis-name"]', 'speed (m/s^2)');
+    await page.click('[data-testid="add-label"]');
+    await page.fill('[data-testid="label-words"]', 'top speed {2*a}');
+    await page.click('[data-testid="add-sequence"]');
+    await page.waitForTimeout(500);
+    const canvas = await page.locator('canvas').first().boundingBox();
+    await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+    await page.waitForTimeout(300);
+    const text = await page.locator('body').innerText();
+    check('the readout says what is being measured', /time -?[\d.]+ s\b/.test(text) && /speed -?[\d.]+ m\/s²/.test(text), text.slice(-200));
+    check('a sequence lists its terms', /3, 5, 7, 9, 11, …/.test(text));
+    check('a label asks for no slider it does not need', !/Add (a slider|sliders) for/.test(text));
+
+    await selectMode(page, 'fitting');
+    await page.fill('textarea', 'time (s),A,B,error\n0,1,9,0.2\n1,3,7,0.2\n2,5,5,0.2\n3,7,3,0.2');
+    await page.locator('textarea').blur();
+    await page.waitForTimeout(500);
+    await page.locator('label', { hasText: /^B$/ }).click();
+    await page.waitForTimeout(400);
+    const data = await page.locator('body').innerText();
+    // A rises by 2 each second and B falls by 2: each has to get its own line.
+    check('two sets of readings are each fitted', /slope\s+2\b/.test(data) && /slope\s+-2\b/.test(data), data.slice(0, 900));
+  }
+
   step('Autosave survives a reload');
   await page.click('button[data-menu="Tab"]');
   await page.click('button[data-command="tab.rename"]');
@@ -763,6 +826,201 @@ async function main() {
     await own.goto(`${base}?embed=1`);
     await own.waitForTimeout(1200);
     check('a lesson link with nothing in it says so', /no scene in this link/i.test(await own.locator('body').innerText()));
+
+    /* A practical: one dial, two meters and a button. The student sets the
+     * supply, takes a reading, and does it again. */
+    const p = (id, kind, x, y, orientation, values = {}, reversed = false) => ({ id, kind, x, y, orientation, reversed, values, label: id });
+    const w = (x, y, orientation, i) => p(`w${i}`, 'wire', x, y, orientation);
+    const practical = scenePayload('A lamp', [
+      {
+        name: 'Lamp',
+        mode: 'circuits',
+        circuits: {
+          world: {
+            elements: [
+              p('Supply', 'supply', 0, 0, 'h', { voltage: 6 }, true),
+              p('A', 'ammeter', 1, 0, 'h'),
+              p('Lamp', 'bulb', 2, 0, 'h', { resistance: 12, rating: 3, filament: 1 }),
+              ...[[3, -1, 'v'], [0, -1, 'h'], [1, -1, 'h'], [2, -1, 'h'], [0, -1, 'v']].map(([x, y, o], i) => w(x, y, o, i)),
+            ],
+            temperature: 25,
+            timestep: 0,
+          },
+          readings: [
+            { id: 'v', kind: 'voltage', target: 'Lamp', colour: '#38bdf8', visible: true },
+            { id: 'i', kind: 'current', target: 'A', colour: '#fbbf24', visible: true },
+          ],
+          dials: [{ id: 'Supply.voltage', min: -6, max: 6 }],
+          phaseX: 'v',
+          phaseY: 'i',
+          analysis: 'dc',
+          showEquations: false,
+        },
+      },
+    ]);
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1#p=${practical}`);
+    await own.waitForSelector('[data-dial="Supply.voltage"] input', { timeout: 20000 });
+    for (const volts of [6, 3, -3]) {
+      await own.locator('[data-dial="Supply.voltage"] input').fill(String(volts));
+      await own.waitForTimeout(150);
+      await own.getByRole('button', { name: 'Take a reading' }).click();
+      await own.waitForTimeout(150);
+    }
+    const rows = (await own.locator('[data-taken-readings] tbody tr').allInnerTexts()).map((r) => r.trim().split(/\s+/).slice(0, 2));
+    const amps = rows.map((r) => Number(r[1].replace('−', '-')));
+    check('a practical takes a reading for every setting', rows.length === 3 && rows[0][0] === '6' && rows[2][0] === '−3', rows.join(' | '));
+    check(
+      'half the voltage gives a lamp more than half the current, the same both ways',
+      amps[0] === 0.5 && amps[1] > 0.3 && amps[1] < 0.36 && amps[2] === -amps[1],
+      amps.join(', '),
+    );
+    await own.screenshot({ path: path.join(SHOT_DIR, '07-practical.png') });
+    await own.locator('[data-testid="lesson-reset"]').click();
+    await own.waitForTimeout(400);
+    check('and Reset clears the table for the next student', (await own.locator('[data-taken-readings] tbody tr').count()) === 0);
+
+    // Plotting a field line, with one compass and a pencil.
+    const plotting = scenePayload('A bar magnet', [
+      {
+        name: 'Magnet',
+        mode: 'magnets',
+        magnets: {
+          pieces: [
+            { id: 'm', kind: 'magnet', x: 0, y: 0, angle: 0, free: false, label: 'Magnet', values: {} },
+            { id: 'c', kind: 'compass', x: 4, y: 1, angle: 0, free: false, label: 'Compass', values: {} },
+          ],
+          showEquations: false,
+        },
+      },
+    ]);
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1#p=${plotting}`);
+    await own.waitForSelector('[data-testid="mark-needle"]', { timeout: 20000 });
+    const strength = async () => {
+      const found = /Field at Compass\s+([\d.]+) (µ|m)T/.exec(await own.locator('body').innerText());
+      return found ? Number(found[1]) * (found[2] === 'm' ? 1000 : 1) : NaN;
+    };
+    const near = await strength();
+    for (let i = 0; i < 4; i++) await own.click('[data-testid="mark-needle"]');
+    await own.waitForTimeout(300);
+    const further = await strength();
+    check('a compass moves along the field line, and the field is weaker further out', further > 0 && further < near / 2, `${near} µT, then ${further} µT`);
+    check('a scene with nothing free to move has no clock', (await own.locator('input[aria-label="Time"]').count()) === 0);
+
+    // Measuring refraction: set the angle, write the reading down, and again.
+    const glass = scenePayload('Glass block', [
+      {
+        name: 'Block',
+        mode: 'rays',
+        rays: {
+          optics: [
+            { id: 'box', kind: 'box', x: -6, y: 9, angle: -45, label: 'Ray box', values: {} },
+            { id: 'block', kind: 'block', x: 0, y: 0, angle: 0, label: 'Glass', values: { length: 18, width: 6 } },
+          ],
+          dials: [{ id: 'box.incidence', min: 0, max: 80 }],
+          showEquations: false,
+        },
+      },
+    ]);
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1#p=${glass}`);
+    const turn = own.locator('[data-dial="box.incidence"] input');
+    await turn.waitFor({ timeout: 20000 });
+    const angles = [];
+    for (const angle of ['30', '60']) {
+      await turn.fill(angle);
+      await own.waitForTimeout(250);
+      const found = /Angle of refraction\s+([\d.]+)°/.exec(await own.locator('body').innerText());
+      angles.push(found ? Number(found[1]) : NaN);
+      await own.getByText('Take a reading').click();
+    }
+    await own.waitForTimeout(250);
+    check('turning the ray box gives Snell’s law', Math.abs(angles[0] - 19.5) < 0.11 && Math.abs(angles[1] - 35.3) < 0.11, angles.join('°, '));
+    check('and both readings are in the table', (await own.locator('[data-taken-readings] tbody tr').count()) === 2);
+
+    // A journey, and the clock that carries somebody along it.
+    const walk = scenePayload('Walk', [
+      {
+        name: 'Walk',
+        mode: 'geometry',
+        geometry: {
+          view: 'measure',
+          squareIs: 10,
+          unit: 'm',
+          runner: 'me',
+          showEquations: false,
+          selection: [],
+          objects: [
+            { id: 'a', kind: 'point', parents: [], x: 0, y: 0, label: 'A', colour: '#fff', visible: true },
+            { id: 'b', kind: 'point', parents: [], x: 4, y: 0, label: 'B', colour: '#fff', visible: true },
+            { id: 'c', kind: 'point', parents: [], x: 4, y: 3, label: 'C', colour: '#fff', visible: true },
+            { id: 'way', kind: 'path', parents: ['a', 'b', 'c'], label: '', colour: '#fff', visible: true },
+            { id: 'me', kind: 'pointOn', parents: ['way'], value: 0, label: '', colour: '#fff', visible: true },
+            { id: 'done', kind: 'trail', parents: ['way', 'me'], label: '', colour: '#fff', visible: true },
+            { id: 'd', kind: 'vector', parents: ['a', 'me'], label: '', colour: '#fff', visible: true },
+            { id: 'dl', kind: 'length', parents: ['done'], label: 'Distance', colour: '#fff', visible: true },
+            { id: 'ds', kind: 'length', parents: ['d'], label: 'Displacement', colour: '#fff', visible: true },
+          ],
+        },
+        timeline: { t: 0, tMax: 10, speed: 1, playing: false, mode: 'once' },
+      },
+    ]);
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1#p=${walk}`);
+    const clock = own.locator('input[aria-label="Time"]');
+    await clock.waitFor({ timeout: 20000 });
+    await clock.fill('10');
+    await own.waitForTimeout(400);
+    const journey = await own.locator('body').innerText();
+    check('a walk of 70 m is a displacement of 50 m', /Distance\s+70 m/.test(journey) && /Displacement\s+50 m/.test(journey), journey.slice(0, 160).replace(/\n/g, ' '));
+
+    // Radiation: the paper stops the alphas, and taking it away lets them count.
+    const source = scenePayload('Alpha', [
+      {
+        name: 'Alpha',
+        mode: 'nuclear',
+        nuclear: { view: 'bench', values: { 'bench.thickness': 0.1 }, choices: { 'bench.absorber': 'paper' }, dials: [{ id: 'bench.absorber' }], showEquations: false },
+        timeline: { t: 30, tMax: 60, speed: 1, playing: false, mode: 'once' },
+      },
+    ]);
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1#p=${source}`);
+    const absorber = own.locator('[data-dial="bench.absorber"] select');
+    await absorber.waitFor({ timeout: 20000 });
+    await own.locator('input[aria-label="Time"]').fill('30');
+    await own.waitForTimeout(400);
+    const counted = async () => Number((/Counted\s+([\d ]+) in/.exec(await own.locator('body').innerText()) ?? ['', ''])[1].replace(/ /g, ''));
+    const stopped = await counted();
+    await absorber.selectOption('none');
+    await own.waitForTimeout(400);
+    const open = await counted();
+    check('a sheet of paper stops alpha radiation', stopped > 0 && stopped < 40 && open > 1000 * stopped / 40, `${stopped} counts, then ${open}`);
+
+    // A choice kept beside the readings, as well as a slider.
+    const walls = scenePayload('Two walls', [
+      {
+        name: 'Walls',
+        mode: 'heat',
+        heat: {
+          view: 'wall',
+          values: { 'wall.thicknessA': 10 },
+          choices: { 'wall.heating': 'on' },
+          dials: [{ id: 'wall.materialA' }, { id: 'wall.thicknessA' }],
+          showEquations: false,
+        },
+      },
+    ]);
+    await own.goto('about:blank');
+    await own.goto(`${base}?embed=1#p=${walls}`);
+    const material = own.locator('[data-dial="wall.materialA"] select');
+    await material.waitFor({ timeout: 20000 });
+    const through = async () => Number((/Through wall A\s+([\d.]+) W/.exec(await own.locator('body').innerText()) ?? [])[1]);
+    const brick = await through();
+    await material.selectOption('foam');
+    await own.waitForTimeout(400);
+    const foam = await through();
+    check('changing the wall changes what gets through it', Math.abs(brick - 59.4) < 0.1 && foam < brick / 8, `${brick} W, then ${foam} W`);
 
     check('no errors anywhere in the lesson', errors.length === 0, errors.join(' | ').slice(0, 200));
     await student.close();

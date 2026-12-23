@@ -22,7 +22,7 @@
 
 import type { MechanicsWorld, PreparedWorld } from './mechanics';
 import type { CircuitWorld, ElementKind, Netlist } from './circuit';
-import { staticResistance } from './circuit';
+import { filamentOf, isSource, lampVoltage, staticResistance } from './circuit';
 import { KINETIC, type QuantumWorld } from './quantum';
 
 export interface DerivedQuantity {
@@ -65,6 +65,15 @@ function ellipticK(k: number): number {
   return Math.PI / (2 * a);
 }
 
+/** Extension at which a spring with a limit holds a steady force: the inverse
+ * of the loading curve in mechanics.ts. */
+function heldExtension(k: number, limit: number, force: number): number {
+  if (force <= limit) return force / k;
+  const L = limit / k;
+  const w = L / 2;
+  return L + w * Math.expm1((force / k - L) / w);
+}
+
 const GENERAL_MECHANICS: AnalyticResult = {
   title: 'No standard form for this arrangement',
   equations: [
@@ -93,11 +102,264 @@ export function analyseMechanics(world: MechanicsWorld, prep: PreparedWorld): An
   const springs = world.links.filter((l) => l.kind === 'spring');
   const { surfaces, pulleys } = world;
   const drag = world.dragMode !== 'none' && world.dragCoefficient > 0;
+  const pushes = world.pushes ?? [];
+  const parachute = drag && typeof world.dragChangeAt === 'number';
 
   const lengthOf = (id: string): number => {
     const index = world.links.findIndex((l) => l.id === id);
     return prep.links.find((l) => l.index === index)?.length ?? 0;
   };
+
+  /* The arrangements with something acting from outside, or something that
+   * happens part way through, come first. Whatever is left with a push, a
+   * parachute or a spring that is not simply Hooke's law is not one of the
+   * standard forms further down, however much it looks like one. */
+  const slopeOf = (s: (typeof surfaces)[number]) => Math.abs(Math.atan2(s.y1 - s.y0, s.x1 - s.x0));
+  const isLevel = (s: (typeof surfaces)[number]) => Math.min(slopeOf(s), Math.PI - slopeOf(s)) < 1e-6;
+
+  // ---- two masses meeting, or parting, in a straight line ----------------
+  if (masses.length === 2 && !rods.length && !ropes.length && !pulleys.length && !drag && !pushes.length) {
+    const [a, b] = masses[0].x <= masses[1].x ? masses : [masses[1], masses[0]];
+    const alongX = Math.abs(a.vy) < 1e-9 && Math.abs(b.vy) < 1e-9 && Math.abs(a.y - a.radius - (b.y - b.radius)) < 1e-6;
+    const floating = g === 0 && !surfaces.length && Math.abs(a.y - b.y) < 1e-9;
+    const onFloor = surfaces.length > 0 && surfaces.every((s) => isLevel(s) && s.muK === 0 && s.muS === 0);
+    // Discs of different sizes on one floor meet at a slant, and one would be
+    // pushed up over the other.
+    const square = Math.abs(a.y - b.y) < 1e-9;
+    if ((floating || (onFloor && alongX)) && square) {
+      const M = a.mass + b.mass;
+      const p = a.mass * a.vx + b.mass * b.vx;
+
+      if (!springs.length && world.collide && a.vx > b.vx) {
+        const e = world.bounce ?? 1;
+        const va = (p - b.mass * e * (a.vx - b.vx)) / M;
+        const vb = (p + a.mass * e * (a.vx - b.vx)) / M;
+        const lost = (0.5 * (1 - e * e) * a.mass * b.mass * (a.vx - b.vx) ** 2) / M;
+        const before = 0.5 * a.mass * a.vx ** 2 + 0.5 * b.mass * b.vx ** 2;
+        return {
+          title: e === 0 ? 'Collision — they move off together' : e === 1 ? 'Elastic collision' : 'Collision in a straight line',
+          equations: [
+            String.raw`m_1u_1 + m_2u_2 = m_1v_1 + m_2v_2`,
+            String.raw`e = \frac{v_2 - v_1}{u_1 - u_2}`,
+          ],
+          quantities: [
+            { label: `${a.label}: velocity after`, value: va, unit: 'm/s' },
+            { label: `${b.label}: velocity after`, value: vb, unit: 'm/s' },
+            { label: 'Total momentum', value: p, unit: 'kg·m/s' },
+            { label: 'Kinetic energy lost', value: lost, unit: 'J' },
+            { label: 'As a share of it', value: before > 0 ? (100 * lost) / before : 0, unit: '%' },
+          ],
+          overlay: null,
+          caveat:
+            'Momentum is conserved whatever they are made of; kinetic energy is not, unless e is 1. The impact here takes no time at all, so there is no force to plot during it. Put a spring between them to see one.',
+        };
+      }
+
+      if (springs.length === 1 && springs[0].acts === 'push') {
+        const spring = springs[0];
+        const squash = lengthOf(spring.id) - Math.hypot(a.x - b.x, a.y - b.y);
+        if (squash > 0 && Math.abs(a.vx - b.vx) < 1e-9 && spring.damping === 0) {
+          const stored = 0.5 * spring.stiffness * squash * squash;
+          const u = p / M;
+          const relative = Math.sqrt((2 * stored * M) / (a.mass * b.mass));
+          return {
+            title: 'Pushed apart by a spring',
+            equations: [
+              String.raw`0 = m_1v_1 + m_2v_2`,
+              String.raw`\tfrac12kx^2 = \tfrac12m_1v_1^2 + \tfrac12m_2v_2^2`,
+            ],
+            quantities: [
+              { label: 'Energy stored', value: stored, unit: 'J' },
+              { label: `${a.label}: final velocity`, value: u - (relative * b.mass) / M, unit: 'm/s' },
+              { label: `${b.label}: final velocity`, value: u + (relative * a.mass) / M, unit: 'm/s' },
+              { label: 'Total momentum', value: p, unit: 'kg·m/s' },
+            ],
+            overlay: null,
+            caveat:
+              'The spring pushes on both of them equally hard for equally long, so they gain equal and opposite momentum. The lighter one gets more of the speed, and more of the energy.',
+          };
+        }
+      }
+    }
+  }
+
+  // ---- one mass pushed along a level surface -----------------------------
+  if (
+    masses.length === 1 &&
+    surfaces.length === 1 &&
+    isLevel(surfaces[0]) &&
+    !world.links.length &&
+    !pulleys.length &&
+    !drag &&
+    pushes.length === 1 &&
+    pushes[0].shape === 'steady' &&
+    pushes[0].from === 0 &&
+    !(world.chemical ?? 0)
+  ) {
+    const m = masses[0];
+    const s = surfaces[0];
+    const push = pushes[0];
+    const angle = (push.angle * Math.PI) / 180;
+    const across = push.size * Math.cos(angle);
+    const normal = m.mass * g - push.size * Math.sin(angle);
+    const start = Math.abs(m.vx) < 1e-9 && Math.abs(m.vy) < 1e-9;
+    if (start && normal >= 0 && Math.abs(across) > 1e-9) {
+      const holds = Math.abs(across) <= s.muS * normal;
+      const accel = holds ? 0 : (Math.sign(across) * (Math.abs(across) - s.muK * normal)) / m.mass;
+      const slanted = Math.abs(Math.sin(angle)) > 1e-9;
+      const stops = push.to;
+      return {
+        title: holds ? 'Held still by friction' : s.muK > 0 ? 'Pushed along a rough surface' : 'Pushed along a smooth surface',
+        equations: [
+          slanted ? String.raw`N = mg - F\sin\theta` : String.raw`N = mg`,
+          holds
+            ? String.raw`F_{\text{friction}} = F${slanted ? '\\cos\\theta' : ''} \le \mu_s N`
+            : String.raw`ma = F${slanted ? '\\cos\\theta' : ''}${s.muK > 0 ? ' - \\mu_k N' : ''}`,
+          String.raw`W = Fs${slanted ? '\\cos\\theta' : ''}`,
+        ],
+        quantities: [
+          { label: 'Normal contact force', value: normal, unit: 'N' },
+          holds
+            ? { label: 'Most friction can be', value: s.muS * normal, unit: 'N' }
+            : { label: 'Friction', value: s.muK * normal, unit: 'N' },
+          { label: 'Resultant force', value: m.mass * accel, unit: 'N' },
+          { label: 'Acceleration', value: accel, unit: 'm/s²' },
+        ],
+        overlay: holds
+          ? null
+          : {
+              kind: 'vx',
+              target: m.id,
+              label: 'Predicted velocity',
+              fn: (t) => {
+                if (stops === null || t <= stops) return accel * t;
+                const top = accel * stops;
+                const slower = Math.abs(top) - s.muK * g * (t - stops);
+                return Math.sign(top) * Math.max(0, slower);
+              },
+            },
+        caveat: null,
+      };
+    }
+  }
+
+  // ---- a spring driven at one frequency ----------------------------------
+  if (
+    masses.length === 1 &&
+    springs.length === 1 &&
+    !rods.length &&
+    !ropes.length &&
+    !pulleys.length &&
+    !surfaces.length &&
+    world.dragMode !== 'quadratic' &&
+    !parachute &&
+    pushes.length === 1 &&
+    pushes[0].shape === 'repeat' &&
+    (springs[0].acts ?? 'both') === 'both' &&
+    typeof springs[0].limit !== 'number'
+  ) {
+    const m = masses[0].mass;
+    const spring = springs[0];
+    const push = pushes[0];
+    const c = spring.damping + (world.dragMode === 'linear' ? world.dragCoefficient : 0);
+    const omega0 = Math.sqrt(spring.stiffness / m);
+    const omega = 2 * Math.PI * push.frequency;
+    const gamma = c / (2 * m);
+    const amplitude = push.size / m / Math.hypot(omega0 ** 2 - omega ** 2, 2 * gamma * omega);
+    const peak = omega0 ** 2 - 2 * gamma ** 2;
+    return {
+      title: 'Forced oscillation',
+      equations: [
+        String.raw`m\ddot{x} + c\dot{x} + kx = F_0\sin\omega t`,
+        String.raw`A = \frac{F_0/m}{\sqrt{(\omega_0^2 - \omega^2)^2 + (c\omega/m)^2}}`,
+      ],
+      quantities: [
+        { label: 'Natural frequency', value: omega0 / (2 * Math.PI), unit: 'Hz' },
+        { label: 'Driving frequency', value: push.frequency, unit: 'Hz' },
+        { label: 'Steady amplitude', value: amplitude, unit: 'm' },
+        ...(c > 0 && peak > 0
+          ? [
+              { label: 'Largest at', value: Math.sqrt(peak) / (2 * Math.PI), unit: 'Hz' },
+              { label: 'Largest amplitude', value: push.size / m / (2 * gamma * Math.sqrt(omega0 ** 2 - gamma ** 2)), unit: 'm' },
+              { label: 'Time to settle', value: 4 / gamma, unit: 's' },
+            ]
+          : []),
+      ],
+      overlay: null,
+      caveat:
+        c > 0
+          ? 'The amplitude is the one it settles to. To begin with its own natural oscillation is mixed in, which dies away over the settling time.'
+          : 'With no damping its own natural oscillation never dies away, so it never settles to the steady amplitude, and at resonance it grows without limit.',
+    };
+  }
+
+  // ---- falling with drag that goes as the square of the speed --------------
+  if (
+    masses.length === 1 &&
+    !world.links.length &&
+    !surfaces.length &&
+    !pulleys.length &&
+    !pushes.length &&
+    g > 0 &&
+    drag &&
+    world.dragMode === 'quadratic'
+  ) {
+    const m = masses[0];
+    const terminal = Math.sqrt((m.mass * g) / world.dragCoefficient);
+    const opened = typeof world.dragChangeAt === 'number' ? world.dragChangeAt : null;
+    const later = world.dragLater ?? 0;
+    const fromRest = Math.abs(m.vx) < 1e-9 && Math.abs(m.vy) < 1e-9;
+    return {
+      title: opened === null ? 'Falling through air' : 'Falling, with a parachute',
+      equations: [
+        String.raw`m\dot{v} = mg - bv^2`,
+        String.raw`bv_\infty^2 = mg \;\Rightarrow\; v_\infty = \sqrt{\frac{mg}{b}}`,
+      ],
+      quantities: [
+        { label: 'Weight', value: m.mass * g, unit: 'N' },
+        { label: opened === null ? 'Terminal speed' : 'Terminal speed, closed', value: terminal, unit: 'm/s' },
+        ...(opened !== null && later > 0
+          ? [{ label: 'Terminal speed, open', value: Math.sqrt((m.mass * g) / later), unit: 'm/s' }]
+          : []),
+      ],
+      overlay:
+        fromRest && opened === null
+          ? { kind: 'speed', target: m.id, label: 'Analytic solution', fn: (t) => terminal * Math.tanh((g * t) / terminal) }
+          : null,
+      caveat: 'The faster it falls, the bigger the drag. It stops speeding up when the drag has grown to match its weight.',
+    };
+  }
+
+  // ---- a spring with a limit ----------------------------------------------
+  if (
+    masses.length === 1 &&
+    springs.length === 1 &&
+    typeof springs[0].limit === 'number' &&
+    !rods.length &&
+    !ropes.length &&
+    !pulleys.length
+  ) {
+    const spring = springs[0];
+    const limit = spring.limit as number;
+    return {
+      title: 'A spring with a limit of proportionality',
+      equations: [
+        String.raw`F = ke \qquad \text{up to the limit}`,
+        String.raw`E_e = \tfrac12ke^2`,
+      ],
+      quantities: [
+        { label: 'Limit of proportionality', value: limit, unit: 'N' },
+        { label: 'Extension there', value: limit / spring.stiffness, unit: 'm' },
+        ...(g > 0 ? [{ label: 'Extension with this mass at rest', value: heldExtension(spring.stiffness, limit, masses[0].mass * g), unit: 'm' }] : []),
+      ],
+      overlay: null,
+      caveat:
+        'Past its limit the spring gives more easily and does not come all the way back. The curve is a typical one rather than any particular spring’s, and the elastic limit is taken to be the same point.',
+    };
+  }
+
+  const plainSprings = springs.every((l) => (l.acts ?? 'both') === 'both' && typeof l.limit !== 'number');
+  if (pushes.length || parachute || !plainSprings) return GENERAL_MECHANICS;
 
   // ---- simple pendulum -------------------------------------------------
   if (
@@ -500,8 +762,6 @@ function isSingleLoop(netlist: Netlist): boolean {
   return true;
 }
 
-const isSource = (k: ElementKind) => k === 'cell' || k === 'battery' || k === 'ac';
-
 export function analyseCircuit(world: CircuitWorld, netlist: Netlist): AnalyticResult {
   const active = netlist.active;
   if (!active.length) return GENERAL_CIRCUIT;
@@ -510,7 +770,8 @@ export function analyseCircuit(world: CircuitWorld, netlist: Netlist): AnalyticR
   const sources = active.filter((e) => isSource(e.kind));
   const caps = active.filter((e) => e.kind === 'capacitor');
   const inds = active.filter((e) => e.kind === 'inductor');
-  const nonlinear = count('diode') + count('led');
+  const lamps = active.filter((e) => filamentOf(e) !== null);
+  const nonlinear = count('diode') + count('led') + lamps.length;
 
   /* The series resistance of the loop. Voltmeters are left out for the same
    * reason they are left out of `isSingleLoop`: a ten-megohm meter across one
@@ -520,7 +781,7 @@ export function analyseCircuit(world: CircuitWorld, netlist: Netlist): AnalyticR
   let resistance = 0;
   for (const e of active) {
     if (e.kind === 'voltmeter') continue;
-    const r = staticResistance(e, world.temperature, false);
+    const r = staticResistance(e, world, false);
     if (Number.isFinite(r) && r < 1e11) resistance += r;
   }
   for (const e of sources) resistance += e.values.internal ?? 0;
@@ -530,7 +791,9 @@ export function analyseCircuit(world: CircuitWorld, netlist: Netlist): AnalyticR
   const emf = dcSource
     ? dcSource.kind === 'battery'
       ? dcSource.values.emf * Math.max(1, Math.round(dcSource.values.cells))
-      : dcSource.values.emf
+      : dcSource.kind === 'supply'
+        ? dcSource.values.voltage
+        : dcSource.values.emf
     : 0;
 
   // ---- series RLC ------------------------------------------------------
@@ -660,7 +923,8 @@ export function analyseCircuit(world: CircuitWorld, netlist: Netlist): AnalyticR
         String.raw`I = \frac{\varepsilon}{R + r}`,
       ];
       if (internal > 0) equations.push(String.raw`V_{\text{terminal}} = \varepsilon - Ir`);
-      const dividers = active.filter((e) => e.kind === 'resistor' || e.kind === 'bulb' || e.kind === 'thermistor');
+      const DIVIDES: ElementKind[] = ['resistor', 'variable', 'testwire', 'bulb', 'thermistor', 'ldr'];
+      const dividers = active.filter((e) => DIVIDES.includes(e.kind));
       if (dividers.length === 2) {
         equations.push(String.raw`V_1 = \varepsilon\,\frac{R_1}{R_1 + R_2}`);
       }
@@ -695,6 +959,28 @@ export function analyseCircuit(world: CircuitWorld, netlist: Netlist): AnalyticR
       overlay: null,
       caveat:
         'This network is not a single loop, so there is no one formula for it — but every node and loop equation still holds, and the readings on the right satisfy all of them simultaneously.',
+    };
+  }
+
+  // ---- a filament lamp ---------------------------------------------------
+  if (lamps.length > 0 && nonlinear === lamps.length && !caps.length && !inds.length) {
+    const lamp = lamps[0];
+    const cold = staticResistance(lamp, world, false);
+    return {
+      title: lamps.length === 1 ? 'Filament lamp' : 'Filament lamps',
+      equations: [
+        String.raw`R = \frac{V}{I}\quad\text{at each point, not the gradient}`,
+        String.raw`R \propto T^{1.2},\qquad P_{\text{radiated}} \propto T^5`,
+        String.raw`I \propto V^{0.58}\quad\text{once it is hot}`,
+      ],
+      quantities: [
+        { label: 'Resistance when cold', value: cold, unit: 'Ω' },
+        { label: 'At full brightness', value: lamp.values.resistance, unit: 'Ω' },
+        { label: 'Fully lit at', value: lampVoltage(lamp), unit: 'V' },
+      ],
+      overlay: null,
+      caveat:
+        'The current heats the filament, and hot metal resists more, so doubling the voltage does not double the current. Tungsten also radiates better the hotter it is, which is why its power goes as T⁵ and not T⁴. Every lamp here loses the same 12% by conduction; real ones vary.',
     };
   }
 

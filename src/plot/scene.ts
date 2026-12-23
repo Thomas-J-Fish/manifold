@@ -9,6 +9,7 @@
  */
 
 import type { Segment } from '../core/math/sampling';
+import type { KeyPlace } from '../core/types';
 
 export interface Viewport {
   xMin: number;
@@ -29,6 +30,8 @@ export type Layer =
   | { type: 'band'; xs: ArrayLike<number>; lower: ArrayLike<number>; upper: ArrayLike<number>; colour: string; alpha?: number }
   | { type: 'polyline'; xs: ArrayLike<number>; ys: ArrayLike<number>; colour: string; width?: number; style?: LineStyle; alpha?: number; closed?: boolean; fill?: string }
   | { type: 'points'; xs: ArrayLike<number>; ys: ArrayLike<number>; colour: string; radius?: number; shape?: PointShape; alpha?: number; stroke?: string }
+  /** Half-lengths of the bars through each point; leave out x or y for none. */
+  | { type: 'errorbars'; xs: ArrayLike<number>; ys: ArrayLike<number>; ex?: ArrayLike<number> | null; ey?: ArrayLike<number> | null; colour: string; width?: number; alpha?: number }
   /** Histogram or bar chart: `edges` has one more entry than `heights`. */
   | { type: 'bars'; edges: ArrayLike<number>; heights: ArrayLike<number>; colour: string; alpha?: number; stroke?: string; baseline?: number }
   /** Discrete probability mass: a stem with a dot on top. */
@@ -41,7 +44,7 @@ export type Layer =
   | { type: 'vline'; x: number; colour: string; style?: LineStyle; width?: number; label?: string; alpha?: number }
   | { type: 'hline'; y: number; colour: string; style?: LineStyle; width?: number; label?: string; alpha?: number }
   | { type: 'rect'; x0: number; y0: number; x1: number; y1: number; fill?: string; stroke?: string; alpha?: number; dash?: boolean }
-  | { type: 'text'; x: number; y: number; text: string; colour: string; align?: CanvasTextAlign; baseline?: CanvasTextBaseline; size?: number; background?: string; bold?: boolean }
+  | { type: 'text'; x: number; y: number; text: string; colour: string; align?: CanvasTextAlign; baseline?: CanvasTextBaseline; size?: number; background?: string; bold?: boolean; /** Slide along rather than run off the edge of the plot. */ keepIn?: boolean }
   /** A label anchored to a pixel offset from a world point — for callouts. */
   | { type: 'marker'; x: number; y: number; label: string; colour: string; radius?: number; offset?: [number, number] };
 
@@ -61,8 +64,10 @@ export interface PlotScene {
   ticksY?: number[];
   /** Draw the y axis as a log scale. Ticks and mapping change accordingly. */
   logY?: boolean;
-  /** Legend entries drawn in the top-right corner. */
-  legend?: { label: string; colour: string; dashed?: boolean }[];
+  /** The key. `dot` is for a set of points, which is not a line. */
+  legend?: { label: string; colour: string; dashed?: boolean; dot?: boolean }[];
+  /** Which corner the key goes in; the top right unless told otherwise. */
+  keyPlace?: KeyPlace;
   /** Extra text drawn unobtrusively in a corner. */
   caption?: string;
 }
@@ -314,6 +319,9 @@ function applyDash(ctx: CanvasRenderingContext2D, style: LineStyle | undefined, 
   }
 }
 
+/** Room for the name of the y axis, which runs up the edge beside its numbers. */
+const NAME_WIDTH = 20;
+
 /** Measures the gutters the axis labels need, so the plot area can be inset. */
 export function measureGutters(
   ctx: CanvasRenderingContext2D,
@@ -322,16 +330,25 @@ export function measureGutters(
   height: number,
 ): PlotBox {
   ctx.font = AXIS_FONT;
-  const yTicks = scene.ticksY ?? (scene.logY ? logTicks(scene.viewport.yMin, scene.viewport.yMax) : niceTicks(scene.viewport.yMin, scene.viewport.yMax, Math.max(3, Math.round(height / 64))).major);
-  const stepY = yTicks.length > 1 ? yTicks[1] - yTicks[0] : 1;
-  let widest = 0;
-  for (const t of yTicks) {
-    const label = scene.formatY ? scene.formatY(t) : formatTick(t, stepY);
-    widest = Math.max(widest, ctx.measureText(label).width);
-  }
-  const left = Math.min(96, Math.max(38, widest + 14)) + (scene.yLabel ? 16 : 0);
   const bottom = 30 + (scene.xLabel ? 16 : 0);
-  return { left, top: 12, width: Math.max(10, width - left - 16), height: Math.max(10, height - bottom - 12) };
+  const boxHeight = Math.max(10, height - bottom - 12);
+  /* The labels measured here have to be the labels drawn later: the same
+   * height, the same step, the same format. Working the step out from the gap
+   * between two ticks goes wrong when there is only one, and "3.92" was given
+   * the room for a "4", with the name of the axis printed over the rest. */
+  let widest = 0;
+  for (const { label } of yLabels(scene, boxHeight)) widest = Math.max(widest, ctx.measureText(label).width);
+  const left = Math.min(96, Math.max(38, widest + 14)) + (scene.yLabel ? NAME_WIDTH : 0);
+  return { left, top: 12, width: Math.max(10, width - left - 16), height: boxHeight };
+}
+
+/** Where the numbers go up the y axis, and what each one says. */
+function yLabels(scene: PlotScene, boxHeight: number): { v: number; label: string }[] {
+  const { yMin, yMax } = scene.viewport;
+  const nice = niceTicks(yMin, yMax, Math.max(3, Math.round(boxHeight / 64)));
+  const ticks = scene.ticksY ?? (scene.logY ? logTicks(yMin, yMax) : nice.major);
+  const say = scene.formatY ?? (scene.logY ? formatLog : (v: number) => formatTick(v, nice.step));
+  return ticks.map((v) => ({ v, label: say(v) }));
 }
 
 /** Paints the whole scene. `ctx` must already be scaled for device pixels. */
@@ -361,7 +378,11 @@ export function drawScene(
   ctx.restore();
 
   drawAxes(ctx, scene, tr, theme);
-  if (scene.legend?.length) drawLegend(ctx, scene.legend, tr, theme);
+  if (scene.legend?.length && scene.keyPlace !== 'hidden') {
+    // Clear of the caption, which has the bottom left to itself.
+    const lift = scene.caption && scene.keyPlace === 'bottom-left' ? 16 : 0;
+    drawLegend(ctx, scene.legend, scene.keyPlace ?? 'top-right', lift, tr, theme);
+  }
   if (scene.caption) {
     ctx.font = AXIS_FONT;
     ctx.fillStyle = theme.axisText;
@@ -432,8 +453,6 @@ function drawAxes(ctx: CanvasRenderingContext2D, scene: PlotScene, tr: Transform
   const { box, view } = tr;
   const xTicksInfo = niceTicks(view.xMin, view.xMax, Math.max(3, Math.round(box.width / 90)));
   const xTicks = scene.ticksX ?? xTicksInfo.major;
-  const yTicksInfo = niceTicks(view.yMin, view.yMax, Math.max(3, Math.round(box.height / 64)));
-  const yTicks = scene.ticksY ?? (scene.logY ? logTicks(view.yMin, view.yMax) : yTicksInfo.major);
 
   ctx.font = AXIS_FONT;
   ctx.fillStyle = theme.axisText;
@@ -450,10 +469,9 @@ function drawAxes(ctx: CanvasRenderingContext2D, scene: PlotScene, tr: Transform
   }
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
-  for (const v of yTicks) {
+  for (const { v, label } of yLabels(scene, box.height)) {
     const py = tr.py(v);
     if (py < box.top - 1 || py > box.top + box.height + 1) continue;
-    const label = scene.formatY ? scene.formatY(v) : scene.logY ? formatLog(v) : formatTick(v, yTicksInfo.step);
     ctx.fillText(label, box.left - 8, py);
   }
 
@@ -488,7 +506,7 @@ function drawAxes(ctx: CanvasRenderingContext2D, scene: PlotScene, tr: Transform
   }
   if (scene.yLabel) {
     ctx.save();
-    ctx.translate(12, box.top + box.height / 2);
+    ctx.translate(5, box.top + box.height / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
@@ -509,7 +527,9 @@ function formatLog(v: number): string {
 
 function drawLegend(
   ctx: CanvasRenderingContext2D,
-  entries: { label: string; colour: string; dashed?: boolean }[],
+  entries: NonNullable<PlotScene['legend']>,
+  place: KeyPlace,
+  lift: number,
   tr: Transform,
   theme: Theme,
 ): void {
@@ -521,8 +541,8 @@ function drawLegend(
   const widest = Math.max(...entries.map((e) => ctx.measureText(e.label).width));
   const w = widest + swatch + padding * 3;
   const h = entries.length * lineHeight + padding * 2 - 4;
-  const x = tr.box.left + tr.box.width - w - 10;
-  const y = tr.box.top + 10;
+  const x = place.endsWith('left') ? tr.box.left + 10 : tr.box.left + tr.box.width - w - 10;
+  const y = place.startsWith('bottom') ? tr.box.top + tr.box.height - h - 10 - lift : tr.box.top + 10;
 
   ctx.fillStyle = theme.legendBackground;
   ctx.strokeStyle = theme.legendBorder;
@@ -533,14 +553,20 @@ function drawLegend(
 
   entries.forEach((e, i) => {
     const cy = y + padding + i * lineHeight + 5;
-    ctx.strokeStyle = e.colour;
-    ctx.lineWidth = 2.5;
-    ctx.setLineDash(e.dashed ? [4, 3] : []);
     ctx.beginPath();
-    ctx.moveTo(x + padding, cy);
-    ctx.lineTo(x + padding + swatch, cy);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (e.dot) {
+      ctx.fillStyle = e.colour;
+      ctx.arc(x + padding + swatch / 2, cy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = e.colour;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash(e.dashed ? [4, 3] : []);
+      ctx.moveTo(x + padding, cy);
+      ctx.lineTo(x + padding + swatch, cy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     ctx.fillStyle = theme.label;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
@@ -701,6 +727,41 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, tr: Transform, t
       break;
     }
 
+    case 'errorbars': {
+      const cap = 4;
+      ctx.strokeStyle = layer.colour;
+      ctx.lineWidth = layer.width ?? 1.4;
+      ctx.beginPath();
+      for (let i = 0; i < layer.xs.length; i++) {
+        const x = tr.px(layer.xs[i]);
+        const y = tr.py(layer.ys[i]);
+        const ey = layer.ey?.[i] ?? 0;
+        const ex = layer.ex?.[i] ?? 0;
+        if (ey > 0) {
+          const top = tr.py(layer.ys[i] + ey);
+          const bottom = tr.py(layer.ys[i] - ey);
+          ctx.moveTo(x, top);
+          ctx.lineTo(x, bottom);
+          for (const end of [top, bottom]) {
+            ctx.moveTo(x - cap, end);
+            ctx.lineTo(x + cap, end);
+          }
+        }
+        if (ex > 0) {
+          const left = tr.px(layer.xs[i] - ex);
+          const right = tr.px(layer.xs[i] + ex);
+          ctx.moveTo(left, y);
+          ctx.lineTo(right, y);
+          for (const end of [left, right]) {
+            ctx.moveTo(end, y - cap);
+            ctx.lineTo(end, y + cap);
+          }
+        }
+      }
+      ctx.stroke();
+      break;
+    }
+
     case 'stems': {
       const r = layer.radius ?? 3.2;
       const baseY = tr.py(0);
@@ -847,8 +908,19 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, tr: Transform, t
       ctx.font = `${layer.bold ? '600 ' : ''}${size}px -apple-system, BlinkMacSystemFont, Inter, system-ui, sans-serif`;
       ctx.textAlign = layer.align ?? 'left';
       ctx.textBaseline = layer.baseline ?? 'alphabetic';
-      const x = tr.px(layer.x);
-      const y = tr.py(layer.y);
+      let x = tr.px(layer.x);
+      let y = tr.py(layer.y);
+      const { left, top, width, height } = tr.box;
+      if (layer.keepIn && x >= left && x <= left + width && y >= top && y <= top + height) {
+        const wide = ctx.measureText(layer.text).width;
+        const before = 6 + (layer.align === 'center' ? wide / 2 : layer.align === 'right' ? wide : 0);
+        const after = 6 + (layer.align === 'center' ? wide / 2 : layer.align === 'right' ? 0 : wide);
+        const asked = x;
+        x = clamp(x, left + before, left + width - after);
+        // Pushed back along whatever it was at the end of, so up off it too.
+        if (Math.abs(x - asked) > 6 && layer.align !== 'center') y -= size + 3;
+        y = clamp(y, top + size, top + height - size);
+      }
       if (layer.background) {
         const m = ctx.measureText(layer.text);
         const pad = 4;
@@ -856,7 +928,7 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, tr: Transform, t
         const h = size + pad * 2;
         const bx = layer.align === 'right' ? x - w + pad : layer.align === 'center' ? x - w / 2 : x - pad;
         ctx.fillStyle = layer.background;
-        roundRect(ctx, bx, y - h + pad + 2, w, h, 4);
+        roundRect(ctx, bx, layer.baseline === 'middle' ? y - h / 2 - 1 : y - h + pad + 2, w, h, 4);
         ctx.fill();
       }
       ctx.fillStyle = layer.colour;
@@ -895,6 +967,10 @@ function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, tr: Transform, t
   }
   ctx.globalAlpha = 1;
 }
+
+/** Into the range, or the middle of it when the range is too small to hold anything. */
+const clamp = (v: number, lo: number, hi: number): number =>
+  lo > hi ? (lo + hi) / 2 : Math.max(lo, Math.min(hi, v));
 
 /**
  * Which side of its marker a label goes, along one axis.

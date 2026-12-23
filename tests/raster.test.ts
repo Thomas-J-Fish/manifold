@@ -157,3 +157,81 @@ describe('which side of its marker a label goes', () => {
     expect(labelOffset(510, 8, reach, lo, hi)).toBe(8);
   });
 });
+
+/* What went where, for the things on a plot that have to line up with others. */
+describe('laying a plot out', () => {
+  interface Mark {
+    text?: string;
+    x: number;
+    y: number;
+  }
+
+  /** Paints a scene and hands back its words and the ends of its lines. */
+  function paint(scene: Partial<PlotScene>) {
+    const words: Mark[] = [];
+    const ends: Mark[] = [];
+    const shifts: Mark[] = [];
+    const ctx = makeContext([]) as unknown as Record<string, unknown>;
+    ctx.measureText = (text: string) => ({ width: text.length * 6 });
+    ctx.fillText = (text: string, x: number, y: number) => words.push({ text, x, y });
+    ctx.moveTo = (x: number, y: number) => ends.push({ x, y });
+    ctx.lineTo = (x: number, y: number) => ends.push({ x, y });
+    ctx.translate = (x: number, y: number) => shifts.push({ x, y });
+    const tr = drawScene(
+      ctx as unknown as CanvasRenderingContext2D,
+      {
+        viewport: { xMin: 0, xMax: 10, yMin: 0, yMax: 10 },
+        layers: [],
+        showGrid: false,
+        showMinorGrid: false,
+        showAxes: false,
+        ...scene,
+      },
+      400,
+      200,
+    );
+    return { words, ends, shifts, tr };
+  }
+
+  it('leaves room for the numbers beside the name of the axis, even when there is only one', () => {
+    // Three ways of getting the width wrong: one tick, a log scale, a long number.
+    for (const [viewport, logY] of [
+      [{ xMin: 0, xMax: 1, yMin: 3.9195, yMax: 3.9205 }, false],
+      [{ xMin: 0, xMax: 1, yMin: 0.0002, yMax: 0.004 }, true],
+      [{ xMin: 0, xMax: 1, yMin: 0, yMax: 32500 }, false],
+    ] as const) {
+      const { words, shifts, tr } = paint({ viewport, logY, yLabel: 'N' });
+      const nameRight = shifts[0].x + 12;
+      const numbers = words.filter((w) => w.x === tr.box.left - 8);
+      expect(numbers.length).toBeGreaterThan(0);
+      for (const n of numbers) expect(n.x - n.text!.length * 6, n.text).toBeGreaterThan(nameRight);
+    }
+  });
+
+  it('puts the ends of an error bar where the reading could have been', () => {
+    const { ends, tr } = paint({
+      layers: [{ type: 'errorbars', xs: [5], ys: [4], ex: [2], ey: [1], colour: '#fff' }],
+    });
+    const has = (x: number, y: number) =>
+      ends.some((e) => Math.abs(e.x - tr.px(x)) < 1e-9 && Math.abs(e.y - tr.py(y)) < 1e-9);
+    expect([has(5, 5), has(5, 3), has(3, 4), has(7, 4)]).toEqual([true, true, true, true]);
+  });
+
+  it('puts the key in the corner it was given, and nowhere when it is hidden', () => {
+    const keyAt = (keyPlace: PlotScene['keyPlace']) =>
+      paint({ keyPlace, legend: [{ label: 'motor A', colour: '#fff' }] }).words.find((w) => w.text === 'motor A');
+    const [tr, bl] = [keyAt('top-right')!, keyAt('bottom-left')!];
+    expect(tr.x).toBeGreaterThan(bl.x);
+    expect(tr.y).toBeLessThan(bl.y);
+    expect(keyAt('hidden')).toBeUndefined();
+    expect(keyAt(undefined)).toEqual(tr);
+  });
+
+  it('keeps words on the graph from running off its edge', () => {
+    const { words, tr } = paint({
+      layers: [{ type: 'text', x: 9.9, y: 9.9, text: 'terminal velocity', colour: '#fff', align: 'center', keepIn: true }],
+    });
+    const { x } = words.find((w) => w.text === 'terminal velocity')!;
+    expect(x + (17 * 6) / 2).toBeLessThanOrEqual(tr.box.left + tr.box.width);
+  });
+});

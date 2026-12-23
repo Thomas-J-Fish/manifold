@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useStore } from '../../core/store';
+import { quantity } from '../../core/expressions';
 import type { Parameter } from '../../core/types';
 import { Collapsible, IconButton, NumberField, Row, Select, Slider, Toggle, formatNumber } from '../ui/controls';
 import { IconClose, IconPlay, IconPlus, IconTrash } from '../ui/Icons';
@@ -47,6 +48,7 @@ function ParameterRow({ parameter }: { parameter: Parameter }) {
   const removeParameter = useStore((s) => s.removeParameter);
   const commit = useStore((s) => s.commit);
   const [expanded, setExpanded] = useState(false);
+  const { name: what, unit } = quantity(parameter.meaning);
 
   return (
     <div className="rounded-md border border-edge bg-surface-1 px-2 pb-1.5 pt-1.5">
@@ -61,6 +63,7 @@ function ParameterRow({ parameter }: { parameter: Parameter }) {
         </button>
         <span className="flex-1 text-right font-mono text-xs tabular-nums text-ink">
           {formatNumber(parameter.value, 4)}
+          {unit && <span className="text-ink-faint"> {unit}</span>}
         </span>
         <IconButton
           title={parameter.animated ? 'Stop animating this parameter' : 'Sweep this parameter on the timeline'}
@@ -76,6 +79,7 @@ function ParameterRow({ parameter }: { parameter: Parameter }) {
           <IconClose size={13} />
         </IconButton>
       </div>
+      {what && <p className="px-1 pb-0.5 text-2xs leading-tight text-ink-dim">{what}</p>}
 
       <Slider
         value={parameter.value}
@@ -143,6 +147,16 @@ function ParameterRow({ parameter }: { parameter: Parameter }) {
               />
             </div>
           </Row>
+
+          <div>
+            <span className="field-label">What it is</span>
+            <input
+              className="input-base"
+              value={parameter.meaning}
+              placeholder="reaction time (s)"
+              onChange={(e) => updateParameter(parameter.id, { meaning: e.target.value })}
+            />
+          </div>
 
           <div>
             <span className="field-label">Sweep style</span>

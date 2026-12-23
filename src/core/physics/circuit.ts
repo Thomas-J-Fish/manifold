@@ -25,9 +25,20 @@
  * Diodes and LEDs are genuinely nonlinear, so each timestep runs
  * Newton–Raphson with SPICE's junction limiting: without it, one iteration
  * that overshoots by a volt puts exp(40) into the Jacobian and the solve never
- * recovers.
+ * recovers. A filament lamp is nonlinear for a gentler reason, that its
+ * resistance depends on how hot it has got, and joins the same iteration; see
+ * filament.ts.
  */
 
+import {
+  FILAMENT_MELTS,
+  filamentGlow,
+  filamentResistance,
+  filamentSlope,
+  filamentTemperature,
+  filamentVoltage,
+  type Filament,
+} from './filament';
 import { DenseSolver } from './linsolve';
 
 // ------------------------------------------------------------------ elements
@@ -36,8 +47,11 @@ export type ElementKind =
   | 'wire'
   | 'cell'
   | 'battery'
+  | 'supply'
   | 'ac'
   | 'resistor'
+  | 'variable'
+  | 'testwire'
   | 'bulb'
   | 'switch'
   | 'capacitor'
@@ -46,6 +60,7 @@ export type ElementKind =
   | 'led'
   | 'fuse'
   | 'thermistor'
+  | 'ldr'
   | 'ammeter'
   | 'voltmeter'
   | 'ground';
@@ -69,6 +84,9 @@ export interface CircuitWorld {
   elements: CircuitElement[];
   /** Ambient temperature in °C — thermistors read it. */
   temperature: number;
+  /** How bright the light falling on the board is, in lux — LDRs read it.
+   * Missing means an ordinary lit room. */
+  light?: number;
   /** Simulation timestep in seconds; 0 asks for one to be chosen. */
   timestep: number;
 }
@@ -84,6 +102,8 @@ export interface ValueSpec {
   step: number;
   /** Present the field on a log scale — capacitance spans nine decades. */
   log?: boolean;
+  /** Present it as an on–off choice, with this as the explanation. */
+  toggle?: string;
 }
 
 export interface ElementSpec {
@@ -141,6 +161,17 @@ export const ELEMENT_SPECS: ElementSpec[] = [
     ],
   },
   {
+    kind: 'supply',
+    name: 'Power supply',
+    blurb: 'A dc supply with a dial. Below zero it drives the current the other way. Given a time, it turns its own dial steadily from nothing up to its setting, down through zero to the same the other way, and back.',
+    terminals: 2,
+    polarised: true,
+    values: [
+      { key: 'voltage', label: 'Potential difference', unit: 'V', default: 6, min: -12, max: 12, step: 0.1 },
+      { key: 'sweep', label: 'Goes up, down and back in', unit: 's', default: 0, min: 0, max: 600, step: 10 },
+    ],
+  },
+  {
     kind: 'ac',
     name: 'AC source',
     blurb: 'A sinusoidal supply.',
@@ -162,14 +193,47 @@ export const ELEMENT_SPECS: ElementSpec[] = [
     values: [R()],
   },
   {
-    kind: 'bulb',
-    name: 'Bulb',
-    blurb: 'A resistor that lights up. Brightness is the fraction of its rated power.',
+    kind: 'variable',
+    name: 'Variable resistor',
+    blurb: 'A resistor you can turn up and down.',
     terminals: 2,
     polarised: false,
     values: [
-      R({ default: 12, max: 1e4 }),
+      { key: 'setting', label: 'Turned up to', unit: '%', default: 50, min: 0, max: 100, step: 1 },
+      { key: 'most', label: 'Most resistance', unit: 'Ω', default: 100, min: 0.1, max: 1e6, step: 10, log: true },
+    ],
+  },
+  {
+    kind: 'testwire',
+    name: 'Test wire',
+    blurb: 'A length of thin wire to measure, R = ρL/A. It stays at room temperature: a real one has to be given time to cool.',
+    terminals: 2,
+    polarised: false,
+    values: [
+      { key: 'length', label: 'Length', unit: 'cm', default: 50, min: 1, max: 200, step: 1 },
+      { key: 'diameter', label: 'Diameter', unit: 'mm', default: 0.3, min: 0.05, max: 2, step: 0.01 },
+      { key: 'resistivity', label: 'Resistivity', unit: '10⁻⁸ Ω m', default: 49, min: 0.5, max: 200, step: 0.1 },
+    ],
+  },
+  {
+    kind: 'bulb',
+    name: 'Lamp',
+    blurb: 'Lights up. Brightness is how much of its rated power it is giving out.',
+    terminals: 2,
+    polarised: false,
+    values: [
+      R({ default: 12, max: 1e4, label: 'Resistance at full brightness' }),
       { key: 'rating', label: 'Rated power', unit: 'W', default: 3, min: 0.01, max: 500, step: 0.5 },
+      {
+        key: 'filament',
+        label: 'Filament heats up',
+        unit: '',
+        default: 1,
+        min: 0,
+        max: 1,
+        step: 1,
+        toggle: 'A hot filament resists far more than a cold one. It burns out where tungsten would melt; a real one run too hot fails sooner. Off, the resistance stays the same.',
+      },
     ],
   },
   {
@@ -178,7 +242,9 @@ export const ELEMENT_SPECS: ElementSpec[] = [
     blurb: 'Open or closed.',
     terminals: 2,
     polarised: false,
-    values: [{ key: 'closed', label: 'Closed', unit: '', default: 1, min: 0, max: 1, step: 1 }],
+    values: [
+      { key: 'closed', label: 'Closed', unit: '', default: 1, min: 0, max: 1, step: 1, toggle: 'An open switch breaks the circuit.' },
+    ],
   },
   {
     kind: 'capacitor',
@@ -248,6 +314,17 @@ export const ELEMENT_SPECS: ElementSpec[] = [
     ],
   },
   {
+    kind: 'ldr',
+    name: 'LDR',
+    blurb: 'A light-dependent resistor: resistance falls as the light gets brighter.',
+    terminals: 2,
+    polarised: false,
+    values: [
+      { key: 'r10', label: 'Resistance at 10 lux', unit: 'Ω', default: 10000, min: 100, max: 1e6, step: 100, log: true },
+      { key: 'gamma', label: 'Response to light', unit: '', default: 0.7, min: 0.3, max: 1.2, step: 0.05 },
+    ],
+  },
+  {
     kind: 'ammeter',
     name: 'Ammeter',
     blurb: 'Ideal: zero resistance, reads the current through it.',
@@ -277,12 +354,47 @@ export const ELEMENT_SPECS: ElementSpec[] = [
 
 export const SPEC_BY_KIND = new Map(ELEMENT_SPECS.map((s) => [s.kind, s]));
 
+/** The parts that drive a circuit. */
+export const isSource = (kind: ElementKind): boolean =>
+  kind === 'cell' || kind === 'battery' || kind === 'supply' || kind === 'ac';
+
 export function defaultValues(kind: ElementKind): Record<string, number> {
   const spec = SPEC_BY_KIND.get(kind);
   if (!spec) return {};
   const out: Record<string, number> = {};
   for (const v of spec.values) out[v.key] = v.default;
   return out;
+}
+
+const TEMPERATURE: ValueSpec = { key: 'temperature', label: 'Temperature', unit: '°C', default: 25, min: -20, max: 120, step: 0.5 };
+const LIGHT: ValueSpec = { key: 'light', label: 'Light level', unit: 'lx', default: 500, min: 1, max: 10000, step: 1, log: true };
+export const SURROUNDINGS = { temperature: TEMPERATURE, light: LIGHT };
+
+/**
+ * What a dial turns: one of the surroundings, or one value of one part. `null`
+ * for a name that does not lead anywhere, such as a part since removed.
+ */
+export function dialOf(
+  world: CircuitWorld,
+  id: string,
+): { spec: ValueSpec; value: number; element: CircuitElement | null; set: (value: number) => CircuitWorld } | null {
+  if (id === 'temperature' || id === 'light') {
+    const spec = SURROUNDINGS[id];
+    return { spec, value: world[id] ?? spec.default, element: null, set: (value) => ({ ...world, [id]: value }) };
+  }
+  const dot = id.lastIndexOf('.');
+  const element = world.elements.find((e) => e.id === id.slice(0, dot));
+  const spec = element && SPEC_BY_KIND.get(element.kind)?.values.find((v) => v.key === id.slice(dot + 1));
+  if (!element || !spec) return null;
+  return {
+    spec,
+    value: element.values[spec.key] ?? spec.default,
+    element,
+    set: (value) => ({
+      ...world,
+      elements: world.elements.map((e) => (e.id === element.id ? { ...e, values: { ...e.values, [spec.key]: value } } : e)),
+    }),
+  };
 }
 
 /** Terminal grid coordinates, in the order the simulator treats as (a, b). */
@@ -398,7 +510,7 @@ export function buildNetlist(world: CircuitWorld): Netlist {
       referenceRoot = uf.find(key((terminals(grounds[0])[0])[0], (terminals(grounds[0])[0])[1]));
     }
   } else {
-    const source = active.find((e) => e.kind === 'cell' || e.kind === 'battery' || e.kind === 'ac');
+    const source = active.find((e) => isSource(e.kind));
     if (source) {
       const [, b] = terminals(source);
       referenceRoot = uf.find(key(b[0], b[1]));
@@ -437,7 +549,7 @@ export function buildNetlist(world: CircuitWorld): Netlist {
 
   if (!active.length) problems.push('Nothing to solve — add a source and something for it to drive.');
   else if (referenceRoot === null) problems.push('The circuit has no reference point.');
-  if (!active.some((e) => e.kind === 'cell' || e.kind === 'battery' || e.kind === 'ac')) {
+  if (!active.some((e) => isSource(e.kind))) {
     if (active.length) warnings.push('There is no source, so every voltage will be zero.');
   }
 
@@ -482,16 +594,54 @@ export function thermistorResistance(r25: number, beta: number, celsius: number)
   return r25 * Math.exp(beta * (1 / t - 1 / 298.15));
 }
 
-/** The resistance an element presents, before any nonlinear or dynamic model. */
-export function staticResistance(e: CircuitElement, temperature: number, blown: boolean): number {
+/** Falls as a power of the light level, R = R₁₀(10/E)^γ, up to the megohm or so
+ * that a real one has in the dark. */
+export function ldrResistance(r10: number, gamma: number, lux: number): number {
+  const dark = Math.max(1e6, 10 * r10);
+  return Math.min(dark, r10 * Math.pow(10 / Math.max(1e-6, lux), gamma));
+}
+
+/** R = ρL/A for a round wire, from the units its settings are given in. */
+export function wireResistance(centimetres: number, millimetres: number, resistivity: number): number {
+  const area = (Math.PI / 4) * (millimetres * 1e-3) ** 2;
+  return (resistivity * 1e-8 * centimetres * 1e-2) / Math.max(1e-15, area);
+}
+
+/** What the surroundings are like, for the parts that respond to them. */
+export type Ambient = Pick<CircuitWorld, 'temperature' | 'light'>;
+export const ROOM_LIGHT = 500;
+const lightOf = (at: Ambient): number => at.light ?? ROOM_LIGHT;
+const kelvinOf = (at: Ambient): number => at.temperature + 273.15;
+
+/** The lamp's filament, or null for one whose resistance is fixed. */
+export function filamentOf(e: CircuitElement): Filament | null {
+  if (e.kind !== 'bulb' || !(e.values.filament >= 0.5)) return null;
+  return { hot: Math.max(1e-9, e.values.resistance), rated: Math.max(1e-9, e.values.rating) };
+}
+
+/**
+ * The resistance an element presents, before any nonlinear or dynamic model.
+ * A lamp's depends on how hot its filament is; without `kelvin` it is cold.
+ */
+export function staticResistance(e: CircuitElement, at: Ambient, blown: boolean, kelvin?: number): number {
   switch (e.kind) {
     case 'resistor':
-    case 'bulb':
       return Math.max(1e-9, e.values.resistance);
+    case 'variable':
+      return Math.max(1e-3, (e.values.most * e.values.setting) / 100);
+    case 'testwire':
+      return Math.max(1e-6, wireResistance(e.values.length, e.values.diameter, e.values.resistivity));
+    case 'bulb': {
+      if (blown) return R_OPEN;
+      const f = filamentOf(e);
+      return f ? filamentResistance(f, kelvin ?? kelvinOf(at)) : Math.max(1e-9, e.values.resistance);
+    }
     case 'fuse':
       return blown ? R_OPEN : Math.max(1e-9, e.values.resistance);
     case 'thermistor':
-      return thermistorResistance(e.values.r25, e.values.beta, temperature);
+      return thermistorResistance(e.values.r25, e.values.beta, at.temperature);
+    case 'ldr':
+      return ldrResistance(e.values.r10, e.values.gamma, lightOf(at));
     case 'voltmeter':
       return Math.max(1e3, e.values.resistance);
     case 'switch':
@@ -507,6 +657,12 @@ export function sourceVoltage(e: CircuitElement, t: number): number {
       return e.values.emf;
     case 'battery':
       return e.values.emf * Math.max(1, Math.round(e.values.cells));
+    case 'supply': {
+      const over = e.values.sweep;
+      if (!(over > 0)) return e.values.voltage;
+      const s = (t / over) % 1;
+      return e.values.voltage * (s < 0.25 ? 4 * s : s < 0.75 ? 2 - 4 * s : 4 * s - 4);
+    }
     case 'ac':
       return (
         e.values.offset +
@@ -627,8 +783,12 @@ export interface CircuitState {
   elementVoltage: Float64Array;
   /** Conventional current entering terminal a and leaving terminal b. */
   elementCurrent: Float64Array;
-  /** Set for a fuse that has blown; latched for the rest of the run. */
+  /** Set for a fuse that has blown or a lamp that has burnt out; latched for
+   * the rest of the run. */
   blown: boolean[];
+  /** How hot each lamp's filament is, in kelvin. Everything else is at the
+   * temperature of the room. */
+  filament: Float64Array;
   converged: boolean;
   iterations: number;
 }
@@ -659,7 +819,7 @@ function assemble(netlist: Netlist): Assembly {
   let extraNodes = 0;
 
   netlist.active.forEach((e, i) => {
-    if (e.kind === 'cell' || e.kind === 'battery' || e.kind === 'ac') {
+    if (isSource(e.kind)) {
       const hasInternal = (e.values.internal ?? 0) > 0;
       let p = netlist.nodeA[i];
       const n = netlist.nodeB[i];
@@ -698,6 +858,8 @@ interface History {
   voltage: Float64Array;
   /** Previous current through each element. */
   current: Float64Array;
+  /** Previous temperature of each filament. */
+  filament: Float64Array;
 }
 
 const MAX_NEWTON = 60;
@@ -741,6 +903,14 @@ function solveInstant(
   const raw = Float64Array.from(previous.elementVoltage.subarray(0, elements.length));
   const limited = Float64Array.from(raw);
 
+  // A lamp's temperature moves within the step as its voltage is found. With no
+  // history there is no "before" and it goes straight to where it settles.
+  const room = kelvinOf(world);
+  const filaments = elements.map(filamentOf);
+  const filament = new Float64Array(elements.length).fill(room);
+  const before = history ? history.filament : filament.slice();
+  const over = history ? h : Infinity;
+
   let converged = false;
   let iterations = 0;
   let solved = new Float64Array(size);
@@ -768,14 +938,27 @@ function solveInstant(
     elements.forEach((e, i) => {
       const a = netlist.nodeA[i];
       const b = netlist.nodeB[i];
+      const f = filaments[i];
+      if (f && !blown[i]) {
+        const v = raw[i];
+        limited[i] = v;
+        filament[i] = filamentTemperature(f, v, before[i], over, room);
+        const g = filamentSlope(f, v, filament[i], over, room);
+        stampConductance(a, b, g);
+        stampCurrent(a, b, v / filamentResistance(f, filament[i]) - g * v);
+        return;
+      }
       switch (e.kind) {
         case 'resistor':
+        case 'variable':
+        case 'testwire':
         case 'bulb':
         case 'thermistor':
+        case 'ldr':
         case 'voltmeter':
         case 'switch':
         case 'fuse':
-          stampConductance(a, b, 1 / staticResistance(e, world.temperature, blown[i]));
+          stampConductance(a, b, 1 / staticResistance(e, world, blown[i]));
           break;
         case 'capacitor': {
           if (!history) {
@@ -826,7 +1009,9 @@ function solveInstant(
         solver.add(size, row, n, -1);
       }
       if (br.kind === 'source') {
-        rhs[row] = sourceVoltage(e, t);
+        // Settling is not something a moving dial allows, so the steady state is
+        // the one for where the dial is set.
+        rhs[row] = e.kind === 'supply' && !history ? e.values.voltage : sourceVoltage(e, t);
       } else if (br.kind === 'ammeter') {
         rhs[row] = 0;
       } else {
@@ -858,6 +1043,7 @@ function solveInstant(
         elementVoltage: voltage,
         elementCurrent: current,
         blown,
+        filament,
         converged: false,
         iterations,
       };
@@ -869,12 +1055,16 @@ function solveInstant(
     let worst = 0;
     let anyNonlinear = false;
     elements.forEach((e, i) => {
-      if (e.kind !== 'diode' && e.kind !== 'led') return;
+      const lamp = filaments[i] !== null && !blown[i];
+      if (e.kind !== 'diode' && e.kind !== 'led' && !lamp) return;
       anyNonlinear = true;
       const va = netlist.nodeA[i] >= 0 ? solved[netlist.nodeA[i]] : 0;
       const vb = netlist.nodeB[i] >= 0 ? solved[netlist.nodeB[i]] : 0;
       raw[i] = va - vb;
-      worst = Math.max(worst, Math.abs(raw[i] - limited[i]));
+      // A junction is judged in volts, having only one or two. A lamp may have
+      // hundreds, and is judged as a share of them.
+      const gap = Math.abs(raw[i] - limited[i]);
+      worst = Math.max(worst, lamp ? gap / (1 + Math.abs(raw[i])) : gap);
     });
     if (!anyNonlinear || worst < 1e-10) {
       converged = true;
@@ -901,14 +1091,24 @@ function solveInstant(
       current[i] = solved[nodes + branchIndex];
       return;
     }
+    const f = filaments[i];
+    if (f && !blown[i]) {
+      filament[i] = filamentTemperature(f, voltage[i], before[i], over, room);
+      current[i] = voltage[i] / filamentResistance(f, filament[i]);
+      return;
+    }
+    if (f) filament[i] = filamentTemperature(f, 0, before[i], over, room);
     switch (e.kind) {
       case 'resistor':
+      case 'variable':
+      case 'testwire':
       case 'bulb':
       case 'thermistor':
+      case 'ldr':
       case 'voltmeter':
       case 'switch':
       case 'fuse':
-        current[i] = voltage[i] / staticResistance(e, world.temperature, blown[i]);
+        current[i] = voltage[i] / staticResistance(e, world, blown[i]);
         break;
       case 'capacitor': {
         if (!history) {
@@ -940,19 +1140,21 @@ function solveInstant(
   // step in which the fuse blows still shows the current that blew it, which
   // is the number a student wants to see.
   elements.forEach((e, i) => {
-    if (e.kind !== 'fuse' || blown[i]) return;
-    if (Math.abs(current[i]) > e.values.rating) blown[i] = true;
+    if (blown[i]) return;
+    if (e.kind === 'fuse' && Math.abs(current[i]) > e.values.rating) blown[i] = true;
+    if (filaments[i] && filament[i] > FILAMENT_MELTS) blown[i] = true;
   });
 
-  return { nodeVoltage, elementVoltage: voltage, elementCurrent: current, blown, converged, iterations };
+  return { nodeVoltage, elementVoltage: voltage, elementCurrent: current, blown, filament, converged, iterations };
 }
 
-function emptyState(count: number, nodes: number): CircuitState {
+function emptyState(count: number, nodes: number, at: Ambient): CircuitState {
   return {
     nodeVoltage: new Float64Array(nodes),
     elementVoltage: new Float64Array(count),
     elementCurrent: new Float64Array(count),
     blown: new Array(count).fill(false),
+    filament: new Float64Array(count).fill(kelvinOf(at)),
     converged: true,
     iterations: 0,
   };
@@ -961,7 +1163,7 @@ function emptyState(count: number, nodes: number): CircuitState {
 /** The steady state: capacitors open, inductors shorted, sources at t = 0. */
 export function operatingPoint(world: CircuitWorld, netlist = buildNetlist(world)): CircuitState {
   const asm = assemble(netlist);
-  const zero = emptyState(netlist.active.length, netlist.nodeCount);
+  const zero = emptyState(netlist.active.length, netlist.nodeCount, world);
   if (netlist.problems.length) return zero;
   return solveInstant(asm, world, 0, 1, null, zero, false);
 }
@@ -987,6 +1189,11 @@ export interface CircuitTrajectory {
    * replaced — makes them run backwards down a discharging RC circuit, because
    * t·e^(−t/τ) turns over at t = τ while the current has not reversed at all. */
   charge: Float64Array;
+  /** ∫VI dt for each element: the energy it has taken in, negative for one that
+   * has given it out. */
+  energy: Float64Array;
+  /** Filament temperatures, in kelvin. */
+  filament: Float64Array;
   nodeVoltage: Float64Array;
   /** Largest |I| seen anywhere in the circuit over the whole run so far. A
    * per-instant maximum would make every branch race at a zero crossing of an
@@ -994,6 +1201,10 @@ export interface CircuitTrajectory {
   peakCurrent: number;
   /** Running ∫I dt, ahead of the last stored sample. */
   accumulated: Float64Array;
+  /** Running ∫VI dt, likewise. */
+  transferred: Float64Array;
+  /** When each fuse blew or lamp burnt out; Infinity for one that has not. */
+  blewAt: Float64Array;
   failed: boolean;
   failure: string | null;
   /** Live state, at `liveTime`. */
@@ -1018,7 +1229,7 @@ export function suggestedTimestep(world: CircuitWorld, netlist: Netlist, duratio
   let resistance = 0;
   let count = 0;
   for (const e of netlist.active) {
-    const r = staticResistance(e, world.temperature, false);
+    const r = staticResistance(e, world, false);
     if (Number.isFinite(r) && r < R_OPEN / 2) {
       resistance += r;
       count++;
@@ -1031,7 +1242,9 @@ export function suggestedTimestep(world: CircuitWorld, netlist: Netlist, duratio
     if (e.kind === 'ac') smallest = Math.min(smallest, 1 / Math.max(1e-6, e.values.frequency));
   }
   if (!Number.isFinite(smallest)) return Math.max(1e-6, duration / 2000);
-  return Math.max(1e-9, Math.min(smallest / 50, duration / 200));
+  // A thousand steps at the least: a supply swept slowly through a diode's knee
+  // is worth drawing as a curve and not as a few straight lines.
+  return Math.max(1e-9, Math.min(smallest / 50, duration / 1000));
 }
 
 export function createCircuitTrajectory(world: CircuitWorld, duration: number): CircuitTrajectory {
@@ -1041,7 +1254,7 @@ export function createCircuitTrajectory(world: CircuitWorld, duration: number): 
   const h = world.timestep > 0 ? world.timestep : suggestedTimestep(world, netlist, Math.max(0.001, duration));
   const decimation = Math.max(1, Math.ceil(duration / h / MAX_CIRCUIT_SAMPLES));
 
-  const state = emptyState(n, netlist.nodeCount);
+  const state = emptyState(n, netlist.nodeCount, world);
   // Capacitors and inductors start where the user said they should, which is
   // what makes "a charged capacitor discharging" a one-field experiment.
   netlist.active.forEach((e, i) => {
@@ -1061,13 +1274,21 @@ export function createCircuitTrajectory(world: CircuitWorld, duration: number): 
     voltage: new Float64Array(cap * n),
     current: new Float64Array(cap * n),
     charge: new Float64Array(cap * n),
+    energy: new Float64Array(cap * n),
+    filament: new Float64Array(cap * n),
     nodeVoltage: new Float64Array(cap * netlist.nodeCount),
     peakCurrent: 0,
     accumulated: new Float64Array(n),
+    transferred: new Float64Array(n),
+    blewAt: new Float64Array(n).fill(Infinity),
     failed: netlist.problems.length > 0,
     failure: netlist.problems[0] ?? null,
     state,
-    history: { voltage: Float64Array.from(state.elementVoltage), current: Float64Array.from(state.elementCurrent) },
+    history: {
+      voltage: Float64Array.from(state.elementVoltage),
+      current: Float64Array.from(state.elementCurrent),
+      filament: Float64Array.from(state.filament),
+    },
     liveTime: 0,
     stepsTaken: 0,
   };
@@ -1110,6 +1331,8 @@ function growCircuit(traj: CircuitTrajectory): void {
   traj.voltage = next(traj.voltage, n);
   traj.current = next(traj.current, n);
   traj.charge = next(traj.charge, n);
+  traj.energy = next(traj.energy, n);
+  traj.filament = next(traj.filament, n);
   traj.nodeVoltage = next(traj.nodeVoltage, nn);
 }
 
@@ -1123,6 +1346,8 @@ function pushCircuit(traj: CircuitTrajectory, t: number): void {
     traj.voltage.set(traj.state.elementVoltage, k * n);
     traj.current.set(traj.state.elementCurrent, k * n);
     traj.charge.set(traj.accumulated, k * n);
+    traj.energy.set(traj.transferred, k * n);
+    traj.filament.set(traj.state.filament, k * n);
   }
   if (nn) traj.nodeVoltage.set(traj.state.nodeVoltage, k * nn);
   traj.count = k + 1;
@@ -1137,6 +1362,7 @@ export function advanceCircuit(traj: CircuitTrajectory, until: number, budget = 
     if (traj.count >= MAX_CIRCUIT_SAMPLES) return true;
     traj.history.voltage.set(traj.state.elementVoltage);
     traj.history.current.set(traj.state.elementCurrent);
+    traj.history.filament.set(traj.state.filament);
     const t = traj.liveTime + traj.h;
     // Backward Euler for the very first step damps the trapezoidal ringing
     // that a step input would otherwise produce; SPICE does the same at every
@@ -1155,8 +1381,11 @@ export function advanceCircuit(traj: CircuitTrajectory, until: number, budget = 
       const before = traj.history.current[i];
       const after = next.elementCurrent[i];
       traj.accumulated[i] += ((before + after) / 2) * traj.h;
+      traj.transferred[i] +=
+        ((traj.history.voltage[i] * before + next.elementVoltage[i] * after) / 2) * traj.h;
       const size = Math.abs(after);
       if (size > traj.peakCurrent) traj.peakCurrent = size;
+      if (next.blown[i] && traj.blewAt[i] === Infinity) traj.blewAt[i] = t;
     }
     traj.state = next;
     traj.liveTime = t;
@@ -1182,7 +1411,13 @@ export type ReadingKind =
   | 'charge'
   | 'resistance'
   | 'brightness'
-  | 'stored';
+  | 'stored'
+  | 'passed'
+  | 'energy'
+  | 'filament'
+  | 'length'
+  | 'temperature'
+  | 'light';
 
 export interface Reading {
   id: string;
@@ -1193,14 +1428,20 @@ export interface Reading {
   visible: boolean;
 }
 
-export const READING_INFO: Record<ReadingKind, { label: string; unit: string }> = {
+export const READING_INFO: Record<ReadingKind, { label: string; unit: string; /** Never written with a k or an m in front. */ plain?: boolean }> = {
   voltage: { label: 'Voltage across', unit: 'V' },
   current: { label: 'Current through', unit: 'A' },
-  power: { label: 'Power', unit: 'W' },
-  charge: { label: 'Charge stored', unit: 'C' },
-  resistance: { label: 'Resistance', unit: 'Ω' },
-  brightness: { label: 'Brightness', unit: '' },
-  stored: { label: 'Energy stored', unit: 'J' },
+  power: { label: 'Power of', unit: 'W' },
+  charge: { label: 'Charge stored on', unit: 'C' },
+  resistance: { label: 'Resistance of', unit: 'Ω' },
+  brightness: { label: 'Brightness of', unit: '' },
+  stored: { label: 'Energy stored in', unit: 'J' },
+  passed: { label: 'Charge passed through', unit: 'C' },
+  energy: { label: 'Energy transferred by', unit: 'J' },
+  filament: { label: 'Filament temperature of', unit: '°C', plain: true },
+  length: { label: 'Length of', unit: 'cm', plain: true },
+  temperature: { label: 'Temperature of', unit: '°C', plain: true },
+  light: { label: 'Light on', unit: 'lx', plain: true },
 };
 
 /** Which readings make sense for a given part. */
@@ -1211,20 +1452,28 @@ export function availableReadings(kind: ElementKind): ReadingKind[] {
     case 'inductor':
       return ['current', 'voltage', 'stored', 'power'];
     case 'bulb':
-      return ['power', 'brightness', 'current', 'voltage'];
+      return ['power', 'brightness', 'current', 'voltage', 'resistance', 'filament', 'passed', 'energy'];
     case 'led':
-      return ['current', 'voltage', 'brightness', 'power'];
+      return ['current', 'voltage', 'brightness', 'power', 'passed', 'energy'];
     case 'thermistor':
-      return ['resistance', 'current', 'voltage', 'power'];
+      return ['resistance', 'temperature', 'current', 'voltage', 'power'];
+    case 'ldr':
+      return ['resistance', 'light', 'current', 'voltage', 'power'];
+    case 'testwire':
+      return ['resistance', 'length', 'current', 'voltage', 'power'];
+    case 'resistor':
+    case 'variable':
+    case 'fuse':
+      return ['voltage', 'current', 'power', 'resistance', 'passed', 'energy'];
     case 'ammeter':
-      return ['current'];
+      return ['current', 'passed'];
     case 'voltmeter':
       return ['voltage'];
     case 'ground':
     case 'wire':
       return [];
     default:
-      return ['voltage', 'current', 'power'];
+      return ['voltage', 'current', 'power', 'passed', 'energy'];
   }
 }
 
@@ -1242,8 +1491,9 @@ export function readingValue(
   voltage: number,
   current: number,
   kind: ReadingKind,
-  temperature: number,
-  blown = false,
+  at: Ambient,
+  /** What voltage and current alone do not say. */
+  more: { blown?: boolean; kelvin?: number; charge?: number; energy?: number } = {},
 ): number {
   switch (kind) {
     case 'voltage':
@@ -1262,10 +1512,28 @@ export function readingValue(
       if (e.kind === 'inductor') return 0.5 * e.values.inductance * current * current;
       return NaN;
     case 'resistance': {
-      const rr = staticResistance(e, temperature, blown);
+      const rr = staticResistance(e, at, more.blown ?? false, more.kelvin);
       return Number.isFinite(rr) ? rr : NaN;
     }
+    case 'passed':
+      return more.charge ?? NaN;
+    case 'energy':
+      return more.energy ?? NaN;
+    case 'filament':
+      return filamentOf(e) && more.kelvin !== undefined ? more.kelvin - 273.15 : NaN;
+    case 'length':
+      return e.kind === 'testwire' ? e.values.length : NaN;
+    case 'temperature':
+      return at.temperature;
+    case 'light':
+      return lightOf(at);
     case 'brightness': {
+      if (more.blown) return 0;
+      const f = filamentOf(e);
+      // What a filament gives out, not what it is being given: on mains
+      // electricity the two differ a hundred times a second and it glows
+      // steadily all the same.
+      if (f) return Math.min(1, Math.max(0, filamentGlow(more.kelvin ?? kelvinOf(at), kelvinOf(at))));
       if (e.kind === 'bulb') return Math.min(1, Math.abs(voltage * current) / Math.max(1e-9, e.values.rating));
       if (e.kind === 'led') return Math.min(1, Math.max(0, current) / Math.max(1e-9, e.values.rating));
       return NaN;
@@ -1274,6 +1542,10 @@ export function readingValue(
       return NaN;
   }
 }
+
+/** Had this part already gone by sample k? The moment it goes does not count:
+ * that sample shows the current that did it. */
+export const hadBlown = (traj: CircuitTrajectory, i: number, k: number): boolean => traj.time[k] > traj.blewAt[i];
 
 export function readCircuit(traj: CircuitTrajectory, r: Reading, k: number): number {
   const i = traj.netlist.active.findIndex((e) => e.id === r.target);
@@ -1284,10 +1556,19 @@ export function readCircuit(traj: CircuitTrajectory, r: Reading, k: number): num
     traj.voltage[k * n + i],
     traj.current[k * n + i],
     r.kind,
-    traj.world.temperature,
-    traj.state.blown[i],
+    traj.world,
+    {
+      blown: hadBlown(traj, i, k),
+      kelvin: traj.filament[k * n + i],
+      charge: traj.charge[k * n + i],
+      energy: traj.energy[k * n + i],
+    },
   );
 }
+
+/** What is printed on a lamp: the voltage that gives it its rated power. */
+export const lampVoltage = (e: CircuitElement): number =>
+  filamentVoltage({ hot: e.values.resistance, rated: e.values.rating });
 
 export function readingLabel(world: CircuitWorld, r: Reading): string {
   const e = world.elements.find((x) => x.id === r.target);

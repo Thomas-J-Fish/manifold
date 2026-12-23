@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../core/store';
 import { uid } from '../core/defaults';
-import { SERIES_COLOURS, type TabState } from '../core/types';
+import { SERIES_COLOURS, type Dial, type TabState } from '../core/types';
 import {
   ELEMENT_SPECS,
   READING_INFO,
+  SURROUNDINGS,
   SPEC_BY_KIND,
   advanceCircuit,
   availableReadings,
@@ -12,7 +13,11 @@ import {
   circuitSampleAt,
   createCircuitTrajectory,
   defaultValues,
+  dialOf,
+  filamentOf,
   flowPoint,
+  hadBlown,
+  lampVoltage,
   operatingPoint,
   readCircuit,
   readingLabel,
@@ -26,8 +31,10 @@ import {
   type CircuitWorld,
   type ElementKind,
   type Netlist,
+  type Reading,
   type ReadingKind,
 } from '../core/physics/circuit';
+import { axisUnit, engineering, threeFigures, written } from './circuitUnits';
 import { analyseCircuit } from '../core/physics/analytic';
 import { Plot2D } from '../components/plot/Plot2D';
 import { usePlot2DRef } from '../components/shell/PlotContext';
@@ -35,6 +42,9 @@ import { useSettingsShown } from '../components/shell/SettingsContext';
 import { SandboxLayout } from '../components/sandbox/SandboxLayout';
 import { ProbePlot, groupByUnit, type Trace } from '../components/sandbox/ProbePlot';
 import { AnalyticCard } from '../components/sandbox/AnalyticCard';
+import { DialField } from '../components/sandbox/DialField';
+import { Dials, type DialView } from '../components/sandbox/Dials';
+import { TakenReadings } from '../components/sandbox/TakenReadings';
 import { useSquareScales } from '../components/sandbox/useSquareScales';
 import { ViewPanel } from '../components/panels/ViewPanel';
 import {
@@ -77,8 +87,11 @@ const PALETTE: ElementKind[] = [
   'wire',
   'cell',
   'battery',
+  'supply',
   'ac',
   'resistor',
+  'variable',
+  'testwire',
   'bulb',
   'switch',
   'capacitor',
@@ -87,13 +100,18 @@ const PALETTE: ElementKind[] = [
   'led',
   'fuse',
   'thermistor',
+  'ldr',
   'ammeter',
   'voltmeter',
   'ground',
 ];
 
+/** Units that are never written with a k or an m in front. */
+const PLAIN_UNITS = new Set(['cm', 'mm', '%', '°', '°C', 'lx', 'K', '', '10⁻⁸ Ω m']);
+
 const WIRE_COLOUR = '#8ea0bd';
 const LIT = '#fde68a';
+const BROKEN = '#fb7185';
 
 // ------------------------------------------------------------------ the run
 
@@ -155,6 +173,36 @@ function geometry(e: CircuitElement): Geometry {
   return { ax, ay, bx, by, ux, uy, nx: -uy, ny: ux, mx: (ax + bx) / 2, my: (ay + by) / 2 };
 }
 
+const HOLLOW = 'rgba(17,20,27,0.9)';
+const WIRE_METAL = '#e0a366';
+type At = (along: number, across: number) => [number, number];
+
+const arrow = (from: [number, number], to: [number, number], colour: string): Layer => {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  return {
+    type: 'arrows',
+    arrows: [{ x: from[0] + dx / 2, y: from[1] + dy / 2, dx, dy, speed: 1 }],
+    colour,
+    width: 1.4,
+    headSize: 6,
+  };
+};
+
+/** The circle that lamps, meters and semiconductors are drawn in. */
+const ring = (at: At): number[][] =>
+  Array.from({ length: 41 }, (_, i) => at(0.5 + 0.2 * Math.cos((i / 20) * Math.PI), 0.2 * Math.sin((i / 20) * Math.PI)));
+
+/** The box of a resistor. */
+const box = (at: At, colour: string, half = 0.2, tall = 0.13): Layer[] => [
+  poly(
+    [at(0.5 - half, -tall), at(0.5 + half, -tall), at(0.5 + half, tall), at(0.5 - half, tall), at(0.5 - half, -tall)],
+    colour,
+    1.7,
+    HOLLOW,
+  ),
+];
+
 const poly = (points: number[][], colour: string, width = 1.6, fill?: string): Layer => ({
   type: 'polyline',
   xs: Float64Array.from(points.map((p) => p[0])),
@@ -169,9 +217,10 @@ const poly = (points: number[][], colour: string, width = 1.6, fill?: string): L
  *
  * These are the conventional shapes rather than anything invented: a student
  * who has drawn a circuit on paper should recognise every one of them without
- * a legend, and should be able to copy what they see here back onto paper.
+ * a legend, and should be able to copy what they see here back onto paper. They
+ * are the set printed in the AQA physics specifications.
  */
-function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] {
+function symbol(e: CircuitElement, colour: string, brightness: number, blown = false): Layer[] {
   const g = geometry(e);
   const at = (along: number, across: number): [number, number] => [
     g.ax + g.ux * along + g.nx * across,
@@ -202,8 +251,10 @@ function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] 
     }
 
     case 'resistor':
+    case 'variable':
     case 'fuse':
     case 'thermistor':
+    case 'ldr':
     case 'bulb':
     case 'led':
     case 'diode':
@@ -212,6 +263,7 @@ function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] 
     case 'switch':
     case 'cell':
     case 'battery':
+    case 'supply':
     case 'ac':
     case 'ammeter':
     case 'voltmeter':
@@ -224,41 +276,70 @@ function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] 
   switch (e.kind) {
     case 'resistor':
     case 'fuse':
-      layers.push(
-        poly(
-          [at(0.3, -0.13), at(0.7, -0.13), at(0.7, 0.13), at(0.3, 0.13), at(0.3, -0.13)],
-          colour,
-          1.7,
-          'rgba(17,20,27,0.9)',
-        ),
-      );
-      if (e.kind === 'fuse') layers.push(poly([at(0.3, 0), at(0.7, 0)], colour, 1.2));
+      layers.push(...box(at, colour));
+      if (e.kind === 'fuse') {
+        if (!blown) layers.push(poly([at(0.3, 0), at(0.7, 0)], colour, 1.2));
+        else layers.push(poly([at(0.3, 0), at(0.43, 0.03)], BROKEN, 1.4), poly([at(0.57, -0.03), at(0.7, 0)], BROKEN, 1.4));
+      }
       break;
 
     case 'thermistor':
       layers.push(
-        poly(
-          [at(0.3, -0.13), at(0.7, -0.13), at(0.7, 0.13), at(0.3, 0.13), at(0.3, -0.13)],
-          colour,
-          1.7,
-          'rgba(17,20,27,0.9)',
-        ),
-        // The diagonal stroke through the box: the mark for a dependent part.
-        poly([at(0.24, 0.2), at(0.76, -0.2)], colour, 1.4),
+        ...box(at, colour),
+        // The bent stroke through the box: this one changes by itself.
+        poly([at(0.26, -0.22), at(0.36, -0.22), at(0.68, 0.24)], colour, 1.4),
       );
       break;
 
+    case 'variable':
+      // An arrow through it instead: this one is changed by hand.
+      layers.push(...box(at, colour), arrow(at(0.32, -0.26), at(0.7, 0.3), colour));
+      break;
+
+    case 'ldr':
+      layers.push(
+        poly(ring(at), colour, 1.7, HOLLOW),
+        ...box(at, colour, 0.12, 0.055),
+        poly([at(0.3, 0), at(0.38, 0)], colour, 1.5),
+        poly([at(0.62, 0), at(0.7, 0)], colour, 1.5),
+        arrow(at(0.12, 0.42), at(0.3, 0.22), colour),
+        arrow(at(0.25, 0.46), at(0.43, 0.26), colour),
+      );
+      break;
+
+    case 'testwire': {
+      /* Laid along a ruler with a clip at each end, which is what it looks like
+       * on the bench. The right-hand clip is the one that is moved. */
+      const from = 0.12;
+      const full = 0.76;
+      const ruler = e.values.length <= 100 ? 100 : 200;
+      const to = from + full * Math.min(1, e.values.length / ruler);
+      const thick = Math.min(4, Math.max(1.4, 1 + 3 * e.values.diameter));
+      const marks: number[] = [];
+      for (let i = 0; i <= 10; i++) marks.push(...at(from + (full * i) / 10, -0.07), ...at(from + (full * i) / 10, i % 5 ? -0.12 : -0.16));
+      const clip = (s: number) =>
+        poly([at(s, 0), at(s - 0.03, 0.1), at(s + 0.03, 0.1), at(s, 0)], colour, 1.2, colour);
+      return [
+        { type: 'segments', data: Float64Array.from(marks), colour: withAlpha(colour, 0.45), width: 1 },
+        poly([at(from, 0), at(from + full, 0)], withAlpha(WIRE_METAL, 0.35), thick),
+        poly([at(from, 0), at(to, 0)], WIRE_METAL, thick),
+        poly([at(0, 0), at(0.03, 0.1), at(from, 0.1)], colour, 1.6),
+        poly([at(to, 0.1), at(0.97, 0.1), at(1, 0)], colour, 1.6),
+        clip(from),
+        clip(to),
+      ];
+    }
+
     case 'bulb': {
-      const r = 0.2;
-      const circle: number[][] = [];
-      for (let i = 0; i <= 40; i++) {
-        const a = (i / 40) * Math.PI * 2;
-        circle.push(at(0.5 + r * Math.cos(a) * (g.ux ? 1 : 1), r * Math.sin(a)));
+      const cross = blown ? BROKEN : colour;
+      if (brightness > 0.02) {
+        // A little of the light falls outside the glass.
+        layers.push({ type: 'points', ...single(at(0.5, 0)), colour: withAlpha(LIT, 0.14 * brightness), radius: 34 });
       }
       layers.push(
-        poly(circle, colour, 1.7, brightness > 0.02 ? withAlpha(LIT, 0.25 + 0.6 * brightness) : 'rgba(17,20,27,0.9)'),
-        poly([at(0.36, -0.14), at(0.64, 0.14)], colour, 1.3),
-        poly([at(0.36, 0.14), at(0.64, -0.14)], colour, 1.3),
+        poly(ring(at), colour, 1.7, brightness > 0.02 ? withAlpha(LIT, 0.2 + 0.65 * brightness) : HOLLOW),
+        poly([at(0.36, -0.14), at(0.64, 0.14)], cross, 1.3),
+        poly([at(0.36, 0.14), at(0.64, -0.14)], cross, 1.3),
       );
       break;
     }
@@ -287,18 +368,18 @@ function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] 
     case 'diode':
     case 'led': {
       const dir = e.reversed ? -1 : 1;
-      const tip = dir > 0 ? 0.66 : 0.34;
-      const back = dir > 0 ? 0.34 : 0.66;
+      const tip = 0.5 + dir * 0.1;
+      const back = 0.5 - dir * 0.1;
+      const lit = e.kind === 'led' && brightness > 0.02;
+      const glow = lit ? withAlpha(LIT, 0.35 + 0.6 * brightness) : colour;
       layers.push(
-        poly([at(back, -0.17), at(back, 0.17), at(tip, 0), at(back, -0.17)], colour, 1.6, withAlpha(colour, 0.35)),
-        poly([at(tip, -0.19), at(tip, 0.19)], colour, 2.2),
+        poly(ring(at), colour, 1.7, lit ? withAlpha(LIT, 0.15 + 0.5 * brightness) : HOLLOW),
+        poly([at(0.3, 0), at(0.7, 0)], colour, 1.4),
+        poly([at(back, -0.11), at(back, 0.11), at(tip, 0), at(back, -0.11)], colour, 1.5, withAlpha(colour, 0.35)),
+        poly([at(tip, -0.12), at(tip, 0.12)], colour, 1.8),
       );
       if (e.kind === 'led') {
-        const glow = brightness > 0.02 ? withAlpha(LIT, 0.35 + 0.6 * brightness) : colour;
-        layers.push(
-          poly([at(0.42, 0.24), at(0.3, 0.4)], glow, 1.3),
-          poly([at(0.56, 0.24), at(0.44, 0.4)], glow, 1.3),
-        );
+        layers.push(arrow(at(0.58, 0.2), at(0.74, 0.38), glow), arrow(at(0.68, 0.13), at(0.84, 0.31), glow));
       }
       break;
     }
@@ -306,27 +387,32 @@ function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] 
     case 'switch': {
       const closed = e.values.closed >= 0.5;
       layers.push(
-        { type: 'points', xs: Float64Array.from([at(0.3, 0)[0]]), ys: Float64Array.from([at(0.3, 0)[1]]), colour, radius: 2.5 },
-        { type: 'points', xs: Float64Array.from([at(0.7, 0)[0]]), ys: Float64Array.from([at(0.7, 0)[1]]), colour, radius: 2.5 },
-        poly([at(0.3, 0), closed ? at(0.7, 0) : at(0.68, 0.26)], closed ? colour : '#fb7185', 2),
+        poly([at(0.3, 0), closed ? at(0.7, 0.02) : at(0.66, 0.24)], closed ? colour : BROKEN, 2),
+        { type: 'points', ...single(at(0.3, 0)), colour, radius: 3.2 },
+        { type: 'points', ...single(at(0.7, 0)), colour, radius: 3.2 },
       );
       break;
     }
 
     case 'cell':
     case 'battery': {
-      const pairs = e.kind === 'battery' ? 2 : 1;
-      const span = 0.34;
-      const start = 0.5 - span / 2;
-      for (let i = 0; i < pairs; i++) {
-        const base = start + (i * span) / pairs;
-        const longSide = e.reversed ? base + 0.1 : base;
-        const shortSide = e.reversed ? base : base + 0.1;
-        layers.push(poly([at(longSide, -0.24), at(longSide, 0.24)], colour, 2.2));
-        layers.push(poly([at(shortSide, -0.11), at(shortSide, 0.11)], colour, 2.6));
+      // Long line, short line; a battery is two of them with a dashed line for
+      // however many more there are in between.
+      const pairs = e.kind === 'battery' ? [0.28, 0.64] : [0.46];
+      const between = 0.08;
+      const start = pairs[0];
+      const end = pairs[pairs.length - 1] + between;
+      for (const base of pairs) {
+        const longSide = e.reversed ? base + between : base;
+        const shortSide = e.reversed ? base : base + between;
+        layers.push(poly([at(longSide, -0.24), at(longSide, 0.24)], colour, 2));
+        layers.push(poly([at(shortSide, -0.12), at(shortSide, 0.12)], colour, 2));
+      }
+      if (e.kind === 'battery') {
+        layers.push({ ...poly([at(start + between, 0), at(pairs[1], 0)], colour, 1.4), style: 'dashed' } as Layer);
       }
       layers[0] = poly([at(0, 0), at(start, 0)], colour, 1.6);
-      layers[1] = poly([at(start + span, 0), at(1, 0)], colour, 1.6);
+      layers[1] = poly([at(end, 0), at(1, 0)], colour, 1.6);
       layers.push({
         type: 'text',
         ...pointOf(at(e.reversed ? 0.86 : 0.14, -0.3)),
@@ -339,16 +425,27 @@ function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] 
       break;
     }
 
+    case 'supply':
+      // Two terminals, with whatever is inside left to the imagination.
+      for (const s of [0.36, 0.64]) {
+        layers.push({ type: 'points', ...single(at(s, 0)), colour, radius: 4, shape: 'ring' });
+        const plus = (s < 0.5) !== e.reversed;
+        layers.push({
+          type: 'text',
+          ...pointOf(at(s, -0.24)),
+          text: plus ? '+' : '−',
+          colour: withAlpha(colour, 0.9),
+          align: 'center',
+          baseline: 'middle',
+          size: 12,
+        });
+      }
+      break;
+
     case 'ac':
     case 'ammeter':
     case 'voltmeter': {
-      const r = 0.2;
-      const circle: number[][] = [];
-      for (let i = 0; i <= 40; i++) {
-        const a = (i / 40) * Math.PI * 2;
-        circle.push(at(0.5 + r * Math.cos(a), r * Math.sin(a)));
-      }
-      layers.push(poly(circle, colour, 1.7, 'rgba(17,20,27,0.9)'));
+      layers.push(poly(ring(at), colour, 1.7, HOLLOW));
       if (e.kind === 'ac') {
         const wave: number[][] = [];
         for (let i = 0; i <= 30; i++) {
@@ -379,37 +476,32 @@ function symbol(e: CircuitElement, colour: string, brightness: number): Layer[] 
 }
 
 const pointOf = (p: [number, number]) => ({ x: p[0], y: p[1] });
+const single = (p: [number, number]) => ({ xs: Float64Array.from([p[0]]), ys: Float64Array.from([p[1]]) });
 
-/** A short, readable value string: 4.7 kΩ rather than 4700 Ω. */
-export function engineering(value: number, unit: string): string {
-  if (!Number.isFinite(value)) return `— ${unit}`;
-  const abs = Math.abs(value);
-  if (abs === 0) return `0 ${unit}`;
-  const prefixes: [number, string][] = [
-    [1e9, 'G'],
-    [1e6, 'M'],
-    [1e3, 'k'],
-    [1, ''],
-    [1e-3, 'm'],
-    [1e-6, 'µ'],
-    [1e-9, 'n'],
-    [1e-12, 'p'],
-  ];
-  for (const [scale, prefix] of prefixes) {
-    if (abs >= scale) {
-      const scaled = value / scale;
-      const text = Math.abs(scaled) >= 100 ? scaled.toFixed(0) : Math.abs(scaled) >= 10 ? scaled.toFixed(1) : scaled.toFixed(2);
-      return `${text.replace(/\.0+$/, '')} ${prefix}${unit}`;
-    }
-  }
-  return `${value.toExponential(1)} ${unit}`;
-}
-
-function valueText(e: CircuitElement): string {
+/** What is written beside a part: its value, or for a meter what it reads. */
+function valueText(e: CircuitElement, world: CircuitWorld, volts: number, amps: number): string {
   switch (e.kind) {
     case 'resistor':
-    case 'bulb':
       return engineering(e.values.resistance, 'Ω');
+    case 'bulb':
+      // A lamp has its voltage and power printed on it, because its resistance
+      // is not any one number.
+      return e.values.filament >= 0.5
+        ? `${engineering(lampVoltage(e), 'V')}, ${engineering(e.values.rating, 'W')}`
+        : engineering(e.values.resistance, 'Ω');
+    case 'variable':
+    case 'thermistor':
+    case 'ldr':
+      return written(staticResistance(e, world, false), READING_INFO.resistance);
+    case 'testwire':
+      return `${threeFigures(e.values.length)} cm`;
+    case 'supply':
+      // One that is turning its own dial says where the dial has got to.
+      return written(e.values.sweep > 0 && Number.isFinite(volts) ? volts : e.values.voltage, READING_INFO.voltage);
+    case 'ammeter':
+      return written(amps, READING_INFO.current);
+    case 'voltmeter':
+      return written(volts, READING_INFO.voltage);
     case 'cell':
       return engineering(e.values.emf, 'V');
     case 'battery':
@@ -420,8 +512,6 @@ function valueText(e: CircuitElement): string {
       return engineering(e.values.capacitance, 'F');
     case 'inductor':
       return engineering(e.values.inductance, 'H');
-    case 'thermistor':
-      return engineering(e.values.r25, 'Ω');
     case 'fuse':
       return engineering(e.values.rating, 'A');
     case 'led':
@@ -439,10 +529,24 @@ interface Instant {
   current: (index: number) => number;
   /** ∫I dt through the element since t = 0, which is what the dots follow. */
   charge: (index: number) => number;
+  energy: (index: number) => number;
+  /** Filament temperature. */
+  kelvin: (index: number) => number;
+  blown: (index: number) => boolean;
   nodeVoltage: (node: number) => number;
   /** Largest |I| over the whole run, for scaling the animation. */
   peakCurrent: number;
   time: number;
+}
+
+/** What one reading of one part says at this instant. */
+function valueNow(world: CircuitWorld, instant: Instant, e: CircuitElement, i: number, kind: ReadingKind): number {
+  return readingValue(e, instant.voltage(i), instant.current(i), kind, world, {
+    blown: instant.blown(i),
+    kelvin: instant.kelvin(i),
+    charge: instant.charge(i),
+    energy: instant.energy(i),
+  });
 }
 
 function buildCircuitScene(
@@ -486,24 +590,28 @@ function buildCircuitScene(
     if (selected) colour = '#8b7cf6';
 
     const brightness =
-      index !== undefined && (e.kind === 'bulb' || e.kind === 'led')
-        ? e.kind === 'bulb'
-          ? Math.min(1, Math.abs(instant.voltage(index) * instant.current(index)) / Math.max(1e-9, e.values.rating))
-          : Math.min(1, Math.max(0, instant.current(index)) / Math.max(1e-9, e.values.rating))
-        : 0;
+      index !== undefined && (e.kind === 'bulb' || e.kind === 'led') ? valueNow(world, instant, e, index, 'brightness') : 0;
+    const blown = index !== undefined && instant.blown(index);
 
-    layers.push(...symbol(e, colour, brightness));
+    layers.push(...symbol(e, colour, brightness, blown));
 
-    if (cfg.showValues && e.kind !== 'wire' && e.kind !== 'ground') {
+    if ((cfg.showValues || cfg.showNames) && e.kind !== 'wire' && e.kind !== 'ground') {
       const g = geometry(e);
-      const text = valueText(e);
+      // Clear of the arrows, for the symbols that have them.
+      const off = e.kind === 'led' || e.kind === 'ldr' ? 0.56 : e.kind === 'variable' || e.kind === 'thermistor' ? 0.42 : 0.36;
+      const text = blown
+        ? e.kind === 'fuse'
+          ? 'blown'
+          : 'burnt out'
+        : valueText(e, world, index === undefined ? NaN : instant.voltage(index), index === undefined ? NaN : instant.current(index));
       layers.push({
         type: 'text',
-        x: g.mx + g.nx * 0.36,
-        y: g.my + g.ny * 0.36,
-        text: text ? `${e.label ? `${e.label} ` : ''}${text}` : e.label,
+        x: g.mx + g.nx * off,
+        y: g.my + g.ny * off,
+        text: [cfg.showNames ? e.label : '', cfg.showValues || blown ? text : ''].filter(Boolean).join(' '),
         colour: 'rgba(154,163,184,0.95)',
-        align: 'center',
+        // Beside an upright part it runs away from the symbol, not across it.
+        align: e.orientation === 'h' ? 'center' : 'right',
         baseline: 'middle',
         size: 10,
       });
@@ -511,7 +619,8 @@ function buildCircuitScene(
   }
 
   // ---- current flow -----------------------------------------------------
-  if (cfg.showCurrent && instant.peakCurrent > 1e-12) {
+  // Below a nanoamp it is the solver keeping a loose end from floating off.
+  if (cfg.showCurrent && instant.peakCurrent > 1e-9) {
     /* Where the charge has got to, not how fast it is moving now.
      *
      * The dots used to be placed at t·I(t): the elapsed time times the present
@@ -676,6 +785,9 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
         voltage: (i) => traj.voltage[k * count + i],
         current: (i) => traj.current[k * count + i],
         charge: (i) => traj.charge[k * count + i],
+        energy: (i) => traj.energy[k * count + i],
+        kelvin: (i) => traj.filament[k * count + i],
+        blown: (i) => hadBlown(traj, i, k),
         nodeVoltage: (n) => traj.nodeVoltage[k * nodes + n],
         peakCurrent: traj.peakCurrent,
         time: traj.time[k],
@@ -689,6 +801,11 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
       current: (i) => dc?.elementCurrent[i] ?? 0,
       // Nothing is changing, so the charge delivered really is I·t.
       charge: (i) => (dc?.elementCurrent[i] ?? 0) * tab.timeline.t,
+      energy: (i) => (dc?.elementCurrent[i] ?? 0) * (dc?.elementVoltage[i] ?? 0) * tab.timeline.t,
+      kelvin: (i) => dc?.filament[i] ?? NaN,
+      // The steady state is worked out as though nothing gives way. What would
+      // is said underneath instead.
+      blown: () => false,
       nodeVoltage: (n) => dc?.nodeVoltage[n] ?? 0,
       peakCurrent: peak,
       time: tab.timeline.t,
@@ -804,7 +921,7 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
 
   const analytic = useMemo(() => analyseCircuit(cfg.world, run.netlist), [cfg.world, run.netlist]);
 
-  const traces = useMemo((): Trace[] => {
+  const traces = useMemo((): (Trace & { turned: boolean })[] => {
     if (!traj || traj.count < 1) return [];
     const upTo = Math.min(sampleIndex, traj.count - 1);
     const stride = Math.max(1, Math.floor(upTo / 1200));
@@ -833,10 +950,10 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
         // perfectly ordinary charging curve. The prediction is always written
         // the positive way up, so match its sign rather than showing the user
         // an upside-down exponential and calling it a mismatch.
-        if (predicted && ys.length && predicted[predicted.length - 1] * ys[ys.length - 1] < 0) {
-          for (let i = 0; i < points; i++) ys[i] = -ys[i];
-        }
+        const turned = !!predicted && ys.length > 0 && predicted[predicted.length - 1] * ys[ys.length - 1] < 0;
+        if (turned) for (let i = 0; i < points; i++) ys[i] = -ys[i];
         return {
+          turned,
           id: r.id,
           label: readingLabel(cfg.world, r),
           unit: READING_INFO[r.kind].unit,
@@ -849,8 +966,117 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
       });
   }, [traj, sampleIndex, cfg.readings, cfg.world, analytic]);
 
-  const groups = useMemo(() => groupByUnit(traces), [traces]);
+  /* The axes hold for the whole run, in whatever unit suits the largest value
+   * in it. Traces in one unit share a chart, so they share its scale too. */
+  const samples = traj?.count ?? 0;
+  const ranges = useMemo(() => {
+    const out = new Map<string, [number, number]>();
+    if (!traj || traj.count < 1) return out;
+    const stride = Math.max(1, Math.floor(traj.count / 1500));
+    for (const r of cfg.readings) {
+      let low = Infinity;
+      let high = -Infinity;
+      for (let k = 0; k < traj.count; k += stride) {
+        const value = readCircuit(traj, r, k);
+        if (!Number.isFinite(value)) continue;
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+      }
+      if (low <= high) out.set(r.id, [low, high]);
+    }
+    return out;
+  }, [traj, samples, cfg.readings]);
+  const spanOf = (ids: string[]): [number, number] | undefined => {
+    const each = ids.map((id) => ranges.get(id)).filter((r): r is [number, number] => r !== undefined);
+    return each.length ? [Math.min(...each.map((r) => r[0])), Math.max(...each.map((r) => r[1]))] : undefined;
+  };
+  const unitFor = (ids: string[], kind: ReadingKind) => {
+    const span = spanOf(ids) ?? [0, 0];
+    return axisUnit(Math.max(Math.abs(span[0]), Math.abs(span[1])), READING_INFO[kind]);
+  };
+
+  const turned = new Set(traces.filter((t) => t.turned).map((t) => t.id));
+  const groups = groupByUnit(traces).map((group) => {
+    const ids = group.map((t) => t.id);
+    const kind = cfg.readings.find((r) => r.id === ids[0])?.kind ?? 'voltage';
+    const { unit, times } = unitFor(ids, kind);
+    // A trace turned over to match its prediction takes its range with it.
+    const ends = group.flatMap((t) => {
+      const own = ranges.get(t.id);
+      return own ? (turned.has(t.id) ? [-own[1], -own[0]] : own) : [];
+    });
+    const scale = (values: Float64Array) => (times === 1 ? values : values.map((v) => v * times));
+    return {
+      unit,
+      range: ends.length ? ([Math.min(...ends) * times, Math.max(...ends) * times] as [number, number]) : undefined,
+      traces: group.map((t) => ({ ...t, unit, ys: scale(t.ys), predicted: t.predicted && scale(t.predicted) })),
+    };
+  });
+
+  /* One reading against another: for a lamp with the supply swept slowly up and
+   * down, its current–voltage graph. */
+  const against = (() => {
+    if (cfg.plotMode !== 'phase' || !traj || traj.count < 1) return null;
+    const x = cfg.readings.find((r) => r.id === cfg.phaseX);
+    const y = cfg.readings.find((r) => r.id === cfg.phaseY);
+    if (!x || !y) return null;
+    const upTo = Math.min(sampleIndex, traj.count - 1);
+    const stride = Math.max(1, Math.floor(upTo / 2000));
+    const at: number[] = [];
+    for (let k = 0; k < upTo; k += stride) at.push(k);
+    at.push(upTo);
+    const axis = (r: Reading) => {
+      const { unit, times } = unitFor([r.id], r.kind);
+      const span = spanOf([r.id]) ?? [0, 1];
+      return {
+        name: `${readingLabel(cfg.world, r)} (${unit})`,
+        values: Float64Array.from(at, (k) => readCircuit(traj, r, k) * times),
+        // Both axes through zero, or a graph of proportion does not look it.
+        range: [Math.min(0, span[0] * times), Math.max(0, span[1] * times)] as [number, number],
+      };
+    };
+    return { x: axis(x), y: axis(y), colour: y.colour };
+  })();
+
   const problem = run.netlist.problems[0] ?? traj?.failure ?? null;
+  const wouldBlow = run.dc
+    ? run.netlist.active.filter((_, i) => run.dc?.blown[i]).map((e) => `${e.label || 'This part'} would ${e.kind === 'fuse' ? 'blow' : 'burn out'}`)
+    : [];
+
+  const dials = cfg.dials.flatMap((d): DialView[] => {
+    const found = dialOf(cfg.world, d.id);
+    if (!found) return [];
+    const { spec, value, element } = found;
+    const min = d.min ?? spec.min;
+    const max = d.max ?? spec.max;
+    const alone = !element || (SPEC_BY_KIND.get(element.kind)?.values.length ?? 0) === 1;
+    const name = element?.label || (element && SPEC_BY_KIND.get(element.kind)?.name) || '';
+    return [
+      {
+        id: d.id,
+        label: !element ? spec.label : alone ? name : `${name}: ${spec.label.toLowerCase()}`,
+        text: written(value, { unit: spec.unit, plain: PLAIN_UNITS.has(spec.unit) }),
+        value,
+        min,
+        max,
+        step: spec.step,
+        log: (spec.log ?? false) && min > 0,
+        toggle: spec.toggle !== undefined,
+      },
+    ];
+  });
+
+  /** Is there anything here that takes time to settle? */
+  const settles = run.netlist.active.some((e) => e.kind === 'capacitor' || e.kind === 'inductor');
+
+  const now = (r: Reading): number => {
+    const i = run.netlist.active.findIndex((e) => e.id === r.target);
+    return i < 0 ? NaN : valueNow(cfg.world, instant, run.netlist.active[i], i, r.kind);
+  };
+
+  // A lesson that measures nothing and has nothing to turn is a diagram, and
+  // has no use for an empty panel telling the reader to add something to it.
+  const diagram = !settingsShown && !cfg.readings.length && !dials.length && !cfg.showEquations && !cfg.selectedId;
 
   return (
     <SandboxLayout
@@ -881,9 +1107,13 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
                 <Callout kind="warn">{problem}</Callout>
               </div>
             )}
-            {run.netlist.warnings.length > 0 && !problem && (
+            {!problem && (run.netlist.warnings.length > 0 || wouldBlow.length > 0) && (
               <div className="pointer-events-none absolute inset-x-3 bottom-3">
-                <Callout>{run.netlist.warnings[0]}</Callout>
+                <Callout kind={wouldBlow.length ? 'warn' : 'info'}>
+                  {wouldBlow.length
+                    ? `${wouldBlow.join(', and ')} at this current. “Over time” shows it happen.`
+                    : run.netlist.warnings[0]}
+                </Callout>
               </div>
             )}
             {!ready && (
@@ -895,41 +1125,40 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
         </div>
       }
       instruments={
+        diagram ? null : (
         <>
+          <Dials
+            dials={dials}
+            onChange={(id, value) => {
+              const next = dialOf(cfg.world, id)?.set(value);
+              if (!next) return;
+              commit();
+              setCircuits({ world: next });
+              patchActive({ timeline: { ...tab.timeline, t: 0 } });
+            }}
+          />
           <div className="border-b border-edge px-3 py-2">
             <h3 className="text-xs font-semibold text-ink">
-              {cfg.analysis === 'dc' ? 'Steady state' : 'Readings'}
+              {cfg.analysis === 'dc' && settles ? 'Steady state' : 'Readings'}
             </h3>
-            <p className="mt-0.5 text-2xs text-ink-faint">
-              {cfg.analysis === 'dc'
-                ? 'Capacitors are open circuits and inductors are shorts, so this is where the circuit settles.'
-                : 'Recorded as the clock runs. Dashed lines are the analytic prediction.'}
-            </p>
+            {cfg.analysis === 'dc'
+              ? settles && (
+                  <p className="mt-0.5 text-2xs text-ink-faint">
+                    Capacitors are open circuits and inductors are shorts, so this is where the circuit settles.
+                  </p>
+                )
+              : traces.some((t) => t.predicted) && (
+                  <p className="mt-0.5 text-2xs text-ink-faint">Dashed lines are the analytic prediction.</p>
+                )}
           </div>
 
           {cfg.analysis === 'dc' ? (
-            <div className="px-3 py-2.5">
+            <>
+            <div className="border-b border-edge px-3 py-2.5">
               <StatList>
-                {cfg.readings.map((r) => {
-                  const i = run.netlist.active.findIndex((e) => e.id === r.target);
-                  if (i < 0) return null;
-                  const info = READING_INFO[r.kind];
-                  const value = readingValue(
-                    run.netlist.active[i],
-                    instant.voltage(i),
-                    instant.current(i),
-                    r.kind,
-                    cfg.world.temperature,
-                    run.traj?.state.blown[i] ?? false,
-                  );
-                  return (
-                    <Stat
-                      key={r.id}
-                      label={readingLabel(cfg.world, r)}
-                      value={Number.isFinite(value) ? engineering(value, info.unit) : '—'}
-                    />
-                  );
-                })}
+                {cfg.readings.map((r) => (
+                  <Stat key={r.id} label={readingLabel(cfg.world, r)} value={written(now(r), READING_INFO[r.kind])} />
+                ))}
               </StatList>
               {cfg.readings.length === 0 && (
                 <p className="text-2xs leading-relaxed text-ink-faint">
@@ -937,18 +1166,65 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
                 </p>
               )}
             </div>
+            {/* Only where there is something to change between one and the next. */}
+            {cfg.readings.length > 1 && (settingsShown || dials.length > 0 || cfg.taken.length > 0) && (
+              <TakenReadings
+                columns={cfg.readings.map((r) => ({
+                  id: r.id,
+                  label: readingLabel(cfg.world, r),
+                  unit: READING_INFO[r.kind].unit,
+                  plain: READING_INFO[r.kind].plain,
+                  colour: r.colour,
+                }))}
+                rows={cfg.taken}
+                across={cfg.phaseX}
+                up={cfg.phaseY}
+                onAxes={(axes) =>
+                  setCircuits({
+                    ...(axes.across ? { phaseX: axes.across } : {}),
+                    ...(axes.up ? { phaseY: axes.up } : {}),
+                  })
+                }
+                onTake={() => {
+                  commit();
+                  const row = Object.fromEntries(cfg.readings.map((r) => [r.id, now(r)] as const).filter(([, v]) => Number.isFinite(v)));
+                  setCircuits({ taken: [...cfg.taken, row] });
+                }}
+                onRemove={(index) => {
+                  commit();
+                  setCircuits({ taken: cfg.taken.filter((_, i) => i !== index) });
+                }}
+                onClear={() => {
+                  commit();
+                  setCircuits({ taken: [] });
+                }}
+              />
+            )}
+            </>
+          ) : against ? (
+            <ProbePlot
+              traces={[{ id: 'against', label: '', unit: against.y.name, colour: against.colour, xs: against.x.values, ys: against.y.values }]}
+              xLabel={against.x.name}
+              cursorTime={null}
+              height={300}
+              xRange={against.x.range}
+              yRange={against.y.range}
+              dot
+            />
           ) : (
             groups.map((group, i) => (
               <ProbePlot
-                key={group.map((t) => t.id).join('|') || i}
-                traces={group}
+                key={group.traces.map((t) => t.id).join('|') || i}
+                traces={group.traces}
                 xLabel="t (s)"
+                xRange={[0, Math.max(1e-9, tab.timeline.tMax)]}
+                yRange={group.range}
                 cursorTime={traj && traj.count ? traj.time[Math.min(sampleIndex, traj.count - 1)] : null}
                 height={Math.max(140, Math.round(330 / Math.max(1, groups.length)))}
               />
             ))
           )}
-          {cfg.analysis === 'transient' && groups.length === 0 && (
+          {cfg.analysis === 'transient' && !against && groups.length === 0 && (
             <p className="px-3 py-6 text-center text-2xs text-ink-faint">
               {cfg.readings.length
                 ? 'Press play, or drag the timeline, and the traces appear here.'
@@ -959,6 +1235,7 @@ export function CircuitSurface({ tab }: { tab: TabState }) {
           <ElementReadout tab={tab} run={run} instant={instant} />
           {cfg.showEquations && <AnalyticCard result={analytic} />}
         </>
+        )
       }
     />
   );
@@ -972,31 +1249,34 @@ function ElementReadout({ tab, run, instant }: { tab: TabState; run: Run; instan
   const v = instant.voltage(index);
   const i = instant.current(index);
   const power = v * i;
-  const resistance = staticResistance(e, cfg.world.temperature, run.traj?.state.blown[index] ?? false);
+  const resistance = staticResistance(e, cfg.world, instant.blown(index), instant.kelvin(index));
 
   return (
     <div className="border-t border-edge px-3 py-2.5">
       <h3 className="mb-1.5 text-xs font-semibold text-ink">{e.label || SPEC_BY_KIND.get(e.kind)?.name}</h3>
       <StatList>
-        <Stat label="Voltage across" value={engineering(v, 'V')} />
-        <Stat label="Current through" value={engineering(i, 'A')} />
+        <Stat label="Voltage across" value={written(v, READING_INFO.voltage)} />
+        <Stat label="Current through" value={written(i, READING_INFO.current)} />
         <Stat
           label={power >= 0 ? 'Power dissipated' : 'Power delivered'}
-          value={engineering(Math.abs(power), 'W')}
+          value={written(Math.abs(power), READING_INFO.power)}
           emphasis
         />
         {Number.isFinite(resistance) && resistance < 1e11 && (
-          <Stat label="Resistance" value={engineering(resistance, 'Ω')} />
+          <Stat label="Resistance" value={written(resistance, READING_INFO.resistance)} />
         )}
-        {e.kind === 'capacitor' && <Stat label="Charge" value={engineering(e.values.capacitance * v, 'C')} />}
+        {e.kind === 'capacitor' && <Stat label="Charge" value={written(e.values.capacitance * v, READING_INFO.charge)} />}
         {e.kind === 'capacitor' && (
-          <Stat label="Energy stored" value={engineering(0.5 * e.values.capacitance * v * v, 'J')} />
+          <Stat label="Energy stored" value={written(0.5 * e.values.capacitance * v * v, READING_INFO.stored)} />
         )}
         {e.kind === 'inductor' && (
-          <Stat label="Energy stored" value={engineering(0.5 * e.values.inductance * i * i, 'J')} />
+          <Stat label="Energy stored" value={written(0.5 * e.values.inductance * i * i, READING_INFO.stored)} />
+        )}
+        {filamentOf(e) && (
+          <Stat label="Filament temperature" value={written(instant.kelvin(index) - 273.15, READING_INFO.filament)} />
         )}
         {(e.kind === 'cell' || e.kind === 'battery') && (
-          <Stat label="EMF" value={engineering(sourceVoltage(e, instant.time), 'V')} />
+          <Stat label="EMF" value={written(sourceVoltage(e, instant.time), READING_INFO.voltage)} />
         )}
       </StatList>
     </div>
@@ -1101,6 +1381,15 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
   };
 
   const measurable = world.elements.filter((e) => availableReadings(e.kind).length > 0);
+  const responds = new Set(world.elements.map((e) => e.kind));
+
+  const dialFor = (id: string) => ({
+    dial: cfg.dials.find((d) => d.id === id) ?? null,
+    onDial: (dial: Dial | null) => {
+      commit();
+      setCircuits({ dials: [...cfg.dials.filter((d) => d.id !== id), ...(dial ? [{ ...dial, id }] : [])] });
+    },
+  });
 
   return (
     <>
@@ -1116,18 +1405,34 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
             ]}
           />
         </div>
-        <Field
-          label="Temperature (°C)"
-          hint="Thermistors read this. Everything else ignores it."
+        <DialField
+          label={`Temperature (°C): ${threeFigures(world.temperature)}`}
+          hint={responds.has('thermistor') ? undefined : responds.has('bulb') ? 'For thermistors, and for how warm a lamp is before it is lit.' : 'For thermistors. Nothing here is affected by it.'}
+          {...dialFor('temperature')}
         >
           <Slider
             value={world.temperature}
-            min={-20}
-            max={120}
-            step={0.5}
+            min={SURROUNDINGS.temperature.min}
+            max={SURROUNDINGS.temperature.max}
+            step={SURROUNDINGS.temperature.step}
             onChange={(temperature) => setWorld({ temperature })}
           />
-        </Field>
+        </DialField>
+        {responds.has('ldr') && (
+          <DialField
+            label={`Light level (lux): ${threeFigures(world.light ?? SURROUNDINGS.light.default)}`}
+            hint="About 10 in a dim street, 500 in a classroom and 10 000 in daylight."
+            {...dialFor('light')}
+          >
+            <Slider
+              value={Math.log10(Math.max(1, world.light ?? SURROUNDINGS.light.default))}
+              min={Math.log10(SURROUNDINGS.light.min)}
+              max={Math.log10(SURROUNDINGS.light.max)}
+              step={0.01}
+              onChange={(v) => setWorld({ light: 10 ** v })}
+            />
+          </DialField>
+        )}
         {cfg.analysis === 'transient' && (
           <Field
             label="Timestep (s)"
@@ -1143,7 +1448,11 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
         )}
       </Collapsible>
 
-      <Collapsible title={selected ? (selected.label || spec?.name || 'Part') : 'Nothing selected'} defaultOpen={!!selected}>
+      <Collapsible
+        key={selected?.id ?? 'none'}
+        title={selected ? (selected.label || spec?.name || 'Part') : 'Nothing selected'}
+        defaultOpen={!!selected}
+      >
         {!selected && (
           <p className="text-2xs leading-relaxed text-ink-faint">
             Pick a part from the toolbar and click a grid edge to place it, then select it here to set its value.
@@ -1159,20 +1468,37 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
               </Field>
             )}
 
+            {selected.kind === 'testwire' && (
+              <Field label="Made of">
+                <Select
+                  value={String(MATERIALS.find((m) => Math.abs(m.rho - selected.values.resistivity) < 1e-9)?.rho ?? '')}
+                  onChange={(rho) => rho && setValue('resistivity', Number(rho))}
+                  options={[
+                    ...(MATERIALS.some((m) => Math.abs(m.rho - selected.values.resistivity) < 1e-9)
+                      ? []
+                      : [{ value: '', label: 'Something else' }]),
+                    ...MATERIALS.map((m) => ({ value: String(m.rho), label: m.name })),
+                  ]}
+                />
+              </Field>
+            )}
+
             {spec.values.map((v) => {
-              if (v.key === 'closed') {
+              const dial = dialFor(`${selected.id}.${v.key}`);
+              if (v.toggle !== undefined) {
                 return (
-                  <Toggle
-                    key={v.key}
-                    label="Closed"
-                    hint="An open switch breaks the circuit."
-                    checked={selected.values.closed >= 0.5}
-                    onChange={(on) => setValue('closed', on ? 1 : 0)}
-                  />
+                  <DialField key={v.key} {...dial} bare>
+                    <Toggle
+                      label={v.label}
+                      hint={v.toggle}
+                      checked={selected.values[v.key] >= 0.5}
+                      onChange={(on) => setValue(v.key, on ? 1 : 0)}
+                    />
+                  </DialField>
                 );
               }
               return (
-                <Field key={v.key} label={`${v.label}${v.unit ? ` (${v.unit})` : ''}`}>
+                <DialField key={v.key} label={`${v.label}${v.unit ? ` (${v.unit})` : ''}`} {...dial}>
                   <NumberField
                     value={selected.values[v.key] ?? v.default}
                     min={v.min}
@@ -1200,7 +1526,7 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
                       onChange={(n) => setValue(v.key, n)}
                     />
                   )}
-                </Field>
+                </DialField>
               );
             })}
 
@@ -1230,6 +1556,7 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
                 setCircuits({
                   selectedId: null,
                   readings: cfg.readings.filter((r) => r.target !== selected.id),
+                  dials: cfg.dials.filter((d) => !d.id.startsWith(`${selected.id}.`)),
                 });
               }}
             >
@@ -1329,13 +1656,49 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
                   }
                   options={kinds.map((k) => ({
                     value: k,
-                    label: `${READING_INFO[k].label}${READING_INFO[k].unit ? ` (${READING_INFO[k].unit})` : ''}`,
+                    label: `${READING_INFO[k].label.replace(/ (of|on|in|by)$/, '')}${READING_INFO[k].unit ? ` (${READING_INFO[k].unit})` : ''}`,
                   }))}
                 />
               </div>
             );
           })}
         </div>
+        {cfg.analysis === 'transient' && cfg.readings.length > 1 && (
+          <>
+            <div>
+              <span className="field-label">Plot them against</span>
+              <SegmentedControl
+                value={cfg.plotMode}
+                onChange={(plotMode) =>
+                  setCircuits({
+                    plotMode,
+                    // Whatever was chosen before may since have been removed.
+                    phaseX: cfg.readings.some((r) => r.id === cfg.phaseX) ? cfg.phaseX : cfg.readings[0].id,
+                    phaseY: cfg.readings.some((r) => r.id === cfg.phaseY) ? cfg.phaseY : cfg.readings[1].id,
+                  })
+                }
+                options={[
+                  { value: 'time', label: 'Time' },
+                  { value: 'phase', label: 'Each other', title: 'Current against voltage, for instance' },
+                ]}
+              />
+            </div>
+            {cfg.plotMode === 'phase' && (
+              <Row>
+                {(['phaseY', 'phaseX'] as const).map((axis) => (
+                  <div key={axis} className="min-w-0 flex-1">
+                    <span className="field-label">{axis === 'phaseY' ? 'Up' : 'Across'}</span>
+                    <Select
+                      value={cfg[axis]}
+                      onChange={(id) => setCircuits({ [axis]: id })}
+                      options={cfg.readings.map((r) => ({ value: r.id, label: readingLabel(world, r) }))}
+                    />
+                  </div>
+                ))}
+              </Row>
+            )}
+          </>
+        )}
       </Collapsible>
 
       <Collapsible title="Display" defaultOpen={false}>
@@ -1373,7 +1736,12 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
           checked={cfg.showNodeVoltages}
           onChange={(showNodeVoltages) => setCircuits({ showNodeVoltages })}
         />
-        <Toggle label="Component values" checked={cfg.showValues} onChange={(showValues) => setCircuits({ showValues })} />
+        <Toggle label="Names" checked={cfg.showNames} onChange={(showNames) => setCircuits({ showNames })} />
+        <Toggle
+          label="Values and meter readings"
+          checked={cfg.showValues}
+          onChange={(showValues) => setCircuits({ showValues })}
+        />
         <Toggle
           label="Governing equations"
           checked={cfg.showEquations}
@@ -1391,6 +1759,8 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
             setCircuits({
               world: { ...world, elements: [] },
               readings: [],
+              dials: [],
+              taken: [],
               selectedId: null,
             });
             patchActive({ timeline: { ...tab.timeline, t: 0, playing: false } });
@@ -1403,20 +1773,42 @@ export function CircuitPanel({ tab }: { tab: TabState }) {
   );
 }
 
+/** What a test wire can be made of, with its resistivity at room temperature in
+ * units of 10⁻⁸ Ω m. */
+const MATERIALS = [
+  { name: 'Constantan', rho: 49 },
+  { name: 'Manganin', rho: 48.2 },
+  { name: 'Nichrome', rho: 100 },
+  { name: 'Iron', rho: 9.71 },
+  { name: 'Tungsten', rho: 5.6 },
+  { name: 'Copper', rho: 1.68 },
+];
+
 // ------------------------------------------------------------------ export
 
 export function circuitsCsv(tab: TabState): string | null {
   const cfg = tab.circuits;
   const visible = cfg.readings.filter((r) => r.visible);
   if (!visible.length) return null;
+  if (cfg.analysis === 'dc' && cfg.taken.length) {
+    return toCsv(
+      cfg.readings.map((r) => `${readingLabel(cfg.world, r)} (${READING_INFO[r.kind].unit})`),
+      cfg.taken.map((row) => cfg.readings.map((r) => row[r.id] ?? '')),
+    );
+  }
   if (cfg.analysis === 'dc') {
     const netlist = buildNetlist(cfg.world);
     const state = operatingPoint(cfg.world, netlist);
     const rows = visible.map((r) => {
       const i = netlist.active.findIndex((e) => e.id === r.target);
-      const v = i < 0 ? NaN : state.elementVoltage[i];
-      const current = i < 0 ? NaN : state.elementCurrent[i];
-      return [readingLabel(cfg.world, r), r.kind === 'voltage' ? v : r.kind === 'current' ? current : v * current];
+      if (i < 0) return [readingLabel(cfg.world, r), NaN];
+      const [v, current] = [state.elementVoltage[i], state.elementCurrent[i]];
+      const value = readingValue(netlist.active[i], v, current, r.kind, cfg.world, {
+        kelvin: state.filament[i],
+        charge: current * tab.timeline.t,
+        energy: v * current * tab.timeline.t,
+      });
+      return [readingLabel(cfg.world, r), value];
     });
     return toCsv(['reading', 'value'], rows);
   }

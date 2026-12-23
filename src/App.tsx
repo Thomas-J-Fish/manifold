@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { bridge, isDesktop } from './core/bridge';
 import { useStore } from './core/store';
 import { deserialiseProject, ProjectFormatError, serialiseProject, suggestedFileName } from './core/serialize';
+import { usesClock } from './core/embed';
 import { MODE_BY_ID, type ProjectFile, type TabState } from './core/types';
 import { useAnimationClock } from './hooks/useAnimationClock';
 import { MODE_REGISTRY } from './modes/registry';
@@ -82,7 +83,7 @@ function Workspace() {
           <div className="min-h-0 flex-1">
             <modeModule.Surface tab={activeTab} />
           </div>
-          {mode?.supportsTimeline && <Timeline tab={activeTab} />}
+          {mode?.supportsTimeline && (activeTab.mode !== 'geometry' || usesClock(activeTab)) && <Timeline tab={activeTab} />}
         </main>
       </div>
 

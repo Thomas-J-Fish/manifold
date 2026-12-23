@@ -25,8 +25,8 @@ export interface Trace {
  * digits fill the chart, looks like a violent oscillation; a student watching
  * their pendulum's energy apparently thrash about has been told the opposite
  * of the truth. Below a hundredth of a percent of the signal's own size there
- * is nothing physical left to see, only the integrator's last bits, so the
- * window is widened to that floor and the line goes flat.
+ * is nothing physical left to see, only the integrator's last bits, so the line
+ * goes flat, on a scale that starts at zero and has numbers worth reading.
  */
 function padRange(min: number, max: number): [number, number] {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return [-1, 1];
@@ -35,8 +35,8 @@ function padRange(min: number, max: number): [number, number] {
   const floor = magnitude > 0 ? magnitude * 1e-4 : 0;
 
   if (max - min < Math.max(1e-12, floor)) {
-    const span = Math.max(floor, 1e-6, Math.abs(centre) * 1e-4);
-    return [centre - span, centre + span];
+    if (magnitude < 1e-12) return [-1, 1];
+    return centre > 0 ? [0, 1.25 * centre] : [1.25 * centre, 0];
   }
   const pad = (max - min) * 0.08;
   return [min - pad, max + pad];
@@ -57,6 +57,10 @@ export function ProbePlot({
   cursorTime,
   height,
   fill = false,
+  xRange,
+  yRange,
+  dot = false,
+  marks = false,
 }: {
   traces: Trace[];
   xLabel: string;
@@ -67,6 +71,16 @@ export function ProbePlot({
    * the plot is one of two filling a pane rather than one of several stacked
    * in a scrolling column; `height` is then only the minimum. */
   fill?: boolean;
+  /** The extent of the whole signal, when it is known before it has all been
+   * drawn: the axes are then right from the start instead of growing with it. */
+  xRange?: [number, number];
+  yRange?: [number, number];
+  /** Mark where each trace has got to. Wanted when x is not time, and the trace
+   * can double back on itself. */
+  dot?: boolean;
+  /** Separate points rather than a line: readings taken one at a time. The
+   * axes then start from zero, as they would on graph paper. */
+  marks?: boolean;
 }) {
   const scene = useMemo((): PlotScene => {
     const layers: Layer[] = [];
@@ -75,6 +89,9 @@ export function ProbePlot({
     let yMin = Infinity;
     let yMax = -Infinity;
 
+    if (marks) [xMin, xMax, yMin, yMax] = [0, 0, 0, 0];
+    if (xRange) [xMin, xMax] = xRange;
+    if (yRange) [yMin, yMax] = yRange;
     for (const t of traces) {
       for (let i = 0; i < t.xs.length; i++) {
         const x = t.xs[i];
@@ -106,7 +123,18 @@ export function ProbePlot({
           style: 'dashed',
         });
       }
-      layers.push({ type: 'polyline', xs: t.xs, ys: t.ys, colour: t.colour, width: 1.75 });
+      if (marks) layers.push({ type: 'points', xs: t.xs, ys: t.ys, colour: t.colour, radius: 4, shape: 'cross' });
+      else layers.push({ type: 'polyline', xs: t.xs, ys: t.ys, colour: t.colour, width: 1.75 });
+      if (dot && t.xs.length) {
+        layers.push({
+          type: 'points',
+          xs: t.xs.subarray(t.xs.length - 1),
+          ys: t.ys.subarray(t.ys.length - 1),
+          colour: t.colour,
+          radius: 4,
+          shape: 'circle',
+        });
+      }
     }
 
     if (cursorTime !== null && Number.isFinite(cursorTime)) {
@@ -114,11 +142,8 @@ export function ProbePlot({
     }
 
     const [lo, hi] = padRange(yMin, yMax);
-    const legend = traces.flatMap((t) => [
-      { label: t.label, colour: t.colour },
-      ...(t.predicted ? [{ label: t.predictedLabel ?? 'Prediction', colour: t.colour, dashed: true }] : []),
-    ]);
-
+    // Time starts at the edge; anything else is given the same room as y.
+    if ((dot || marks) && Number.isFinite(xMin)) [xMin, xMax] = padRange(xMin, xMax);
     return {
       viewport: {
         xMin: Number.isFinite(xMin) ? xMin : 0,
@@ -132,18 +157,36 @@ export function ProbePlot({
       showAxes: true,
       xLabel,
       yLabel: traces[0]?.unit || '',
-      legend: legend.length > 1 ? legend : undefined,
     };
-  }, [traces, xLabel, cursorTime]);
+  }, [traces, xLabel, cursorTime, xRange?.[0], xRange?.[1], yRange?.[0], yRange?.[1], dot, marks]);
 
+  /* The names go above the chart rather than inside it. With the axes fixed for
+   * the whole run there is no corner that is sure to stay empty, and a chart
+   * with one trace on it needs a name as much as a chart with three. */
   return (
-    <div style={fill ? { minHeight: height } : { height }} className={fill ? 'h-full w-full' : 'w-full'}>
-      <Plot2D
-        scene={scene}
-        staticView
-        showCrosshair={false}
-        readout={(x, y) => `${xLabel} ${x.toPrecision(4)} · ${y.toPrecision(4)} ${traces[0]?.unit ?? ''}`}
-      />
+    <div style={fill ? { minHeight: height } : { height }} className={`flex flex-col ${fill ? 'h-full w-full' : 'w-full'}`}>
+      <div className="flex shrink-0 flex-wrap gap-x-3 gap-y-0.5 px-3 pt-2 text-2xs text-ink-dim">
+        {traces.filter((t) => t.label).map((t) => (
+          <span key={t.id} className="flex items-center gap-1.5">
+            <span className="h-0.5 w-3.5 shrink-0 rounded" style={{ background: t.colour }} />
+            {t.label}
+            {t.predicted && (
+              <span className="ml-1.5 flex items-center gap-1.5">
+                <span className="w-3.5 shrink-0 border-t border-dashed" style={{ borderColor: t.colour }} />
+                {t.predictedLabel ?? 'Prediction'}
+              </span>
+            )}
+          </span>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1">
+        <Plot2D
+          scene={scene}
+          staticView
+          showCrosshair={false}
+          readout={(x, y) => `${xLabel} ${x.toPrecision(4)} · ${y.toPrecision(4)} ${traces[0]?.unit ?? ''}`}
+        />
+      </div>
     </div>
   );
 }

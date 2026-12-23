@@ -42,6 +42,19 @@ export class Rng {
     this.spare = null;
   }
 
+  /** Where it has got to, so that a run can be taken up again from the middle. */
+  save(): number[] {
+    return [this.s0, this.s1, this.s2, this.s3, this.spare ?? NaN];
+  }
+
+  restore([s0, s1, s2, s3, spare]: number[]): void {
+    this.s0 = s0;
+    this.s1 = s1;
+    this.s2 = s2;
+    this.s3 = s3;
+    this.spare = Number.isNaN(spare) ? null : spare;
+  }
+
   /** Raw 32-bit output — the xoshiro128** step, transcribed exactly. */
   nextUint32(): number {
     const scaled = Math.imul(this.s1, 5) >>> 0;

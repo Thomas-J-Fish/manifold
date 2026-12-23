@@ -7,6 +7,16 @@
 
 import { defaultValues as circuitDefaults } from './physics/circuit';
 import type { CircuitElement, ElementKind as CircuitElementKind } from './physics/circuit';
+import { chargeValues, defaultStatic, type ChargePiece } from './physics/charges';
+import { CHARTED, defaultChoices, defaultSettings, PLAYING } from './physics/machines';
+import { pieceValues, type Piece } from './physics/magnets';
+import { opticValues, type Optic, type OpticKind } from './physics/optics';
+import { defaultRayChoices, defaultRayValues } from './physics/rayViews';
+import { FORCE_VIEWS } from './physics/forceViews';
+import { RIPPLE_VIEWS } from './physics/rippleViews';
+import { NUCLEAR_VIEWS } from './physics/nuclearViews';
+import { HEAT_VIEWS } from './physics/heatViews';
+import { defaultChoices as choicesOf, defaultValues as valuesOf, type ViewSpec } from './physics/views';
 import type { Body as MechBody, Link as MechLink } from './physics/mechanics';
 import {
   type CalculusConfig,
@@ -20,6 +30,14 @@ import {
   type NumberTheoryConfig,
   type LoanConfig,
   type ReactionsConfig,
+  type MachinesConfig,
+  type MagnetsConfig,
+  type RaysConfig,
+  type ForcesConfig,
+  type RipplesConfig,
+  type NuclearConfig,
+  type HeatConfig,
+  type ViewedConfig,
   type ThermoConfig,
   type SignalsConfig,
   type WavesConfig,
@@ -27,6 +45,7 @@ import {
   type ExpressionItem,
   type ExpressionKind,
   type AngleMode,
+  type AxesConfig,
   type FieldsConfig,
   type FittingConfig,
   type LinAlgConfig,
@@ -240,6 +259,13 @@ export function defaultFitting(): FittingConfig {
     rows: sampleData(),
     xColumn: 0,
     yColumn: 1,
+    moreY: [],
+    xErrorColumn: -1,
+    xErrorFixed: 0,
+    yErrorColumn: -1,
+    yErrorFixed: 0,
+    showExtremes: false,
+    showFit: true,
     model: 'linear',
     degree: 2,
     nonlinearId: 'logistic',
@@ -247,6 +273,7 @@ export function defaultFitting(): FittingConfig {
     showBand: true,
     confidence: 0.95,
     pointSize: 3.5,
+    pointShape: 'circle',
     sourceName: 'sample data — replace it above',
   };
 }
@@ -306,6 +333,13 @@ export function defaultMechanics(): MechanicsConfig {
       links: [rod],
       surfaces: [],
       pulleys: [],
+      pushes: [],
+      collide: true,
+      bounce: 1,
+      dragChangeAt: null,
+      dragLater: 1,
+      chemical: 0,
+      datum: 0,
     },
     measurements: [
       { id: 'm1', kind: 'angle', target: 'rod', colour: SERIES_COLOURS[0], visible: true },
@@ -315,9 +349,16 @@ export function defaultMechanics(): MechanicsConfig {
     selectedId: null,
     snap: 0.25,
     showForces: true,
+    showForceValues: true,
+    showResultant: false,
+    showForcePairs: false,
+    forceLayout: 'apart',
+    forcesOn: '',
+    forceScale: 0,
     showVelocities: false,
     showTrails: true,
     showEnergy: true,
+    showImpact: true,
     showEquations: true,
     showValues: true,
     plotMode: 'time',
@@ -371,18 +412,25 @@ export function defaultCircuits(): CircuitConfig {
         wire(6, 0, -1, 'v'),
       ],
       temperature: 25,
+      light: 500,
       timestep: 0,
     },
     readings: [
       { id: 'r1', kind: 'voltage', target: 'c1', colour: SERIES_COLOURS[0], visible: true },
       { id: 'r2', kind: 'current', target: 'r1', colour: SERIES_COLOURS[1], visible: true },
     ],
+    dials: [],
+    taken: [],
+    plotMode: 'time',
+    phaseX: 'r1',
+    phaseY: 'r2',
     tool: 'select',
     orientation: 'h',
     selectedId: null,
     showCurrent: true,
     flowMode: 'conventional',
     showNodeVoltages: true,
+    showNames: true,
     showValues: true,
     showEquations: true,
     analysis: 'transient',
@@ -393,6 +441,7 @@ export function makeParameter(name: string, value = 1): Parameter {
   return {
     id: uid('par'),
     name,
+    meaning: '',
     value,
     min: -5,
     max: 5,
@@ -689,6 +738,11 @@ export function defaultGeometry(): GeometryConfig {
     dilateFactor: 2,
     eccentricity: 0.6,
     showConicDetail: true,
+    squareIs: 1,
+    unit: '',
+    snap: 0,
+    runner: null,
+    showEquations: true,
   };
 }
 
@@ -739,6 +793,110 @@ export function defaultReactions(): ReactionsConfig {
     showBuffer: true,
     arrheniusFrom: 250,
     arrheniusTo: 400,
+  };
+}
+
+export function defaultMagnets(): MagnetsConfig {
+  const magnet = (id: string, x: number, free: boolean): Piece => ({
+    id,
+    kind: 'magnet',
+    x,
+    y: 0,
+    angle: 0,
+    free,
+    label: id === 'm1' ? 'Magnet 1' : 'Magnet 2',
+    values: pieceValues('magnet'),
+  });
+  const ball = (id: string, x: number, charge: number): ChargePiece => ({
+    id,
+    kind: 'sphere',
+    x,
+    y: 0,
+    angle: 0,
+    free: false,
+    label: id === 'q1' ? 'Charge 1' : 'Charge 2',
+    values: { ...chargeValues('sphere'), charge },
+  });
+  return {
+    view: 'magnets',
+    tool: 'select',
+    pieces: [
+      magnet('m1', -5.5, false),
+      magnet('m2', 5.5, true),
+      { id: 'c1', kind: 'compass', x: 0, y: 4, angle: 0, free: false, label: 'Compass', values: {} },
+    ],
+    charges: [ball('q1', -4, 20), ball('q2', 4, -20)],
+    selectedId: null,
+    showLines: true,
+    lines: 24,
+    lineScale: null,
+    showArrows: false,
+    showForces: true,
+    showPotential: false,
+    showNames: false,
+    marks: [],
+    values: defaultStatic(),
+    rod: 'polythene',
+    dials: [],
+    showEquations: true,
+  };
+}
+
+/** A mode made of views, as it is when it is new. */
+const viewed = <V extends string>(views: ViewSpec<V>[], view: V): ViewedConfig<V> => ({
+  view,
+  values: valuesOf(views),
+  choices: choicesOf(views),
+  dials: [],
+  taken: [],
+  up: '',
+  across: '',
+  showEquations: true,
+});
+
+export const defaultHeat = (): HeatConfig => ({ ...viewed(HEAT_VIEWS, 'states'), up: 'temperature', across: 'energy' });
+
+export const defaultNuclear = (): NuclearConfig => ({ ...viewed(NUCLEAR_VIEWS, 'atom'), up: 'count', across: 'thickness' });
+
+export const defaultRipples = (): RipplesConfig => ({ ...viewed(RIPPLE_VIEWS, 'tank'), up: 'wavelength', across: 'frequency' });
+
+export const defaultForces = (): ForcesConfig => ({ ...viewed(FORCE_VIEWS, 'beam'), up: 'right', across: 'rightAt' });
+
+export function defaultRays(): RaysConfig {
+  const optic = (id: string, kind: OpticKind, x: number, y: number, angle: number, label: string): Optic => ({ id, kind, x, y, angle, label, values: opticValues(kind) });
+  return {
+    view: 'board',
+    tool: 'select',
+    optics: [optic('box', 'box', -6, 8, -45, 'Ray box'), optic('block', 'block', 1, 0, 0, 'Glass block')],
+    selectedId: null,
+    values: defaultRayValues(),
+    choices: defaultRayChoices(),
+    dials: [],
+    taken: [],
+    up: 'refraction',
+    across: 'incidence',
+    showAngles: true,
+    showPartial: false,
+    showFronts: false,
+    showNames: false,
+    showEquations: true,
+  };
+}
+
+export function defaultMachines(): MachinesConfig {
+  return {
+    view: 'coil',
+    values: defaultSettings(),
+    choices: defaultChoices(),
+    dials: [],
+    charted: [...CHARTED],
+    yaw: 20,
+    pitch: 27,
+    showField: true,
+    showForces: true,
+    showCurrent: true,
+    showNames: true,
+    showEquations: true,
   };
 }
 
@@ -830,12 +988,15 @@ export function makeExpression(
     id: uid('exp'),
     kind,
     source,
-    source2: '',
-    tMin: 0,
+    source2: kind === 'label' ? '0' : '',
+    tMin: kind === 'sequence' ? 1 : 0,
     /* A whole turn, said in the tab's own units. Only for a polar curve: `t` in
      * a parametric one is a parameter, not an angle, and 2π is merely a
      * conventional default there. */
-    tMax: kind === 'polar' && angleMode === 'deg' ? 360 : 2 * Math.PI,
+    tMax: kind === 'sequence' ? 10 : kind === 'polar' && angleMode === 'deg' ? 360 : 2 * Math.PI,
+    step: 1,
+    from: '',
+    to: '',
     colour: SERIES_COLOURS[index % SERIES_COLOURS.length],
     visible: true,
     width: 2,
@@ -846,8 +1007,19 @@ export function makeExpression(
     integralFrom: -1,
     integralTo: 1,
     showFeatures: false,
-    label: '',
+    joined: false,
+    pointShape: 'circle',
+    errorX: '',
+    errorY: '',
+    runningTotal: false,
+    dot: false,
+    inKey: true,
+    label: kind === 'label' ? 'Label' : '',
   };
+}
+
+export function defaultAxes(): AxesConfig {
+  return { xName: '', yName: '', xNumbers: true, yNumbers: true, key: 'top-right' };
 }
 
 /* Each mode wants a different window on the world. A distribution lives in a
@@ -877,6 +1049,14 @@ const VIEWPORT_BY_MODE: Record<TabMode, Viewport> = {
   // frame.
   mechanics: { xMin: -2.6, xMax: 2.6, yMin: -1.9, yMax: 3.9 },
   circuits: { xMin: -0.9, xMax: 4.9, yMin: -2.4, yMax: 1.4 },
+  // Centimetres. Each view frames itself when it is changed to.
+  magnets: { xMin: -12, xMax: 12, yMin: -7.5, yMax: 7.5 },
+  machines: { xMin: -10, xMax: 10, yMin: -6.5, yMax: 6.5 },
+  rays: { xMin: -14, xMax: 14, yMin: -9, yMax: 9 },
+  forces: { xMin: -63, xMax: 63, yMin: -42, yMax: 32 },
+  ripples: { xMin: -0.6, xMax: 36.6, yMin: -8.6, yMax: 25.2 },
+  nuclear: { xMin: -9.6, xMax: 19, yMin: -9.6, yMax: 9.6 },
+  heat: { xMin: 0, xMax: 50, yMin: -4, yMax: 22 },
   // Nanometres across, electronvolts up: the axes of the potential itself.
   quantum: { xMin: -3.2, xMax: 3.2, yMin: -6, yMax: 4 },
   // The periodic table draws itself; this is only a first frame.
@@ -914,6 +1094,9 @@ const TIMELINE_MAX_BY_MODE: Partial<Record<TabMode, number>> = {
   // long enough for the speed histogram to find its shape.
   reactions: defaultReactions().duration,
   thermodynamics: 30,
+  machines: PLAYING.coil.seconds,
+  // Two magnets are together in a few tenths of a second.
+  magnets: 1,
   /* Not seconds of anything — the clock is mapped onto the step list, so this
    * is how long a whole run takes to play at 1×. Thirty seconds is slow enough
    * to follow a sort of twenty-odd elements and short enough that nobody waits
@@ -981,13 +1164,15 @@ export function makeTab(mode: TabMode = 'graphing', name?: string): TabState {
     expressions: seedExpressions,
     timeline: (() => {
       const tMax = TIMELINE_MAX_BY_MODE[mode] ?? 10;
-      return { t: 0, tMin: 0, tMax, playing: false, speed: playbackSpeed(tMax), mode: 'loop' as const };
+      const speed = mode === 'machines' ? PLAYING.coil.speed : mode === 'magnets' ? 0.2 : playbackSpeed(tMax);
+      return { t: 0, tMin: 0, tMax, playing: false, speed, mode: 'loop' as const };
     })(),
     showGrid: true,
     showMinorGrid: true,
     showAxes: true,
     showCrosshair: true,
     squareAxes: false,
+    axes: defaultAxes(),
     angleMode: 'rad',
     angleTicks: false,
     statistics: defaultStatistics(),
@@ -1010,6 +1195,13 @@ export function makeTab(mode: TabMode = 'graphing', name?: string): TabState {
     numberTheory: defaultNumberTheory(),
     loan: defaultLoan(),
     thermodynamics: defaultThermo(),
+    magnets: defaultMagnets(),
+    machines: defaultMachines(),
+    rays: defaultRays(),
+    forces: defaultForces(),
+    ripples: defaultRipples(),
+    nuclear: defaultNuclear(),
+    heat: defaultHeat(),
   };
 }
 
@@ -1031,6 +1223,13 @@ const NAME_BY_MODE: Record<TabMode, string> = {
   fitting: 'Data',
   mechanics: 'Bench',
   circuits: 'Circuit',
+  magnets: 'Magnets',
+  machines: 'Machine',
+  rays: 'Rays',
+  forces: 'Forces',
+  ripples: 'Ripples',
+  nuclear: 'Nuclear',
+  heat: 'Heating',
   quantum: 'Well',
   chemistry: 'Elements',
   waves: 'Wave',

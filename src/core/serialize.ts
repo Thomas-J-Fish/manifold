@@ -16,26 +16,49 @@ import {
   defaultGeometry,
   defaultNumberTheory,
   defaultLoan,
+  defaultMachines,
+  defaultMagnets,
   defaultOptimisation,
+  defaultRays,
+  defaultForces,
+  defaultRipples,
+  defaultNuclear,
+  defaultHeat,
   defaultReactions,
   defaultSignals,
   defaultThermo,
   defaultWaves,
+  makeExpression,
+  makeParameter,
   makeProject,
   makeTab,
   uid,
 } from './defaults';
-import { defaultValues, SPEC_BY_KIND } from './physics/circuit';
+import { defaultValues, dialOf, READING_INFO, ROOM_LIGHT, SPEC_BY_KIND, type ValueSpec } from './physics/circuit';
+import { CHARGE_BY_KIND, chargeDial, chargeValues, STATIC_SETTINGS, type ChargeKind, type ChargePiece } from './physics/charges';
+import { FORCE_COLOURS } from './physics/forces';
+import { MACHINES, settingKey, type MachineView } from './physics/machines';
+import { PIECE_BY_KIND, pieceDial, pieceValues, type Piece, type PieceKind } from './physics/magnets';
+import { MEASUREMENT_INFO, type PushShape } from './physics/mechanics';
 import { MEDIUM_BY_ID } from './physics/waves';
+import { OPTIC_BY_KIND, opticDial, opticValues, type Optic, type OpticKind } from './physics/optics';
+import { RAY_VIEWS } from './physics/rayViews';
+import { FORCE_VIEWS } from './physics/forceViews';
+import { RIPPLE_VIEWS } from './physics/rippleViews';
+import { NUCLEAR_VIEWS } from './physics/nuclearViews';
+import { HEAT_VIEWS } from './physics/heatViews';
+import type { ViewSpec } from './physics/views';
 import type { GeoObject } from './math/geometry';
 import {
   MODE_BY_ID,
   SERIES_COLOURS,
   PROJECT_FORMAT,
   PROJECT_VERSION,
+  type Dial,
   type ProjectFile,
   type TabMode,
   type TabState,
+  type ViewedConfig,
 } from './types';
 
 export interface LoadResult {
@@ -225,10 +248,20 @@ function loadTab(rawTab: unknown, index: number, warnings: string[]): TabState |
     ...merged,
     id: str(rawTab.id, '') || uid('tab'),
     mode,
-    expressions: merged.expressions.map((e, i) => ({ ...e, id: e.id || uid(`exp${i}`) })),
-    parameters: merged.parameters.map((p, i) => ({ ...p, id: p.id || uid(`par${i}`) })),
-    mechanics: sanitiseMechanics(merged.mechanics),
-    circuits: sanitiseCircuits(merged.circuits),
+    /* Lists are taken as they come, so each expression is laid over a blank
+     * one here: a file from before curves could have a start and an end does
+     * not mention either, and `undefined` is not a blank. */
+    expressions: merged.expressions.filter(isObject).map((e, i) => {
+      const path = `tabs[${index}].expressions[${i}]`;
+      const filled = overlay({ ...makeExpression(), label: '' }, e, path, warnings);
+      return { ...filled, id: filled.id || uid(`exp${i}`) };
+    }),
+    parameters: merged.parameters.filter(isObject).map((p, i) => {
+      const filled = overlay(makeParameter(''), p, `tabs[${index}].parameters[${i}]`, warnings);
+      return { ...filled, id: filled.id || uid(`par${i}`) };
+    }),
+    mechanics: sanitiseMechanics(merged.mechanics, rawTab.mechanics),
+    circuits: sanitiseCircuits(merged.circuits, rawTab.circuits),
     quantum: sanitiseQuantum(merged.quantum),
     chemistry: sanitiseChemistry(merged.chemistry),
     waves: sanitiseWaves(merged.waves),
@@ -236,10 +269,30 @@ function loadTab(rawTab: unknown, index: number, warnings: string[]): TabState |
     optimisation: sanitiseOptimisation(merged.optimisation),
     reactions: sanitiseReactions(merged.reactions),
     thermodynamics: sanitiseThermo(merged.thermodynamics),
+    magnets: sanitiseMagnets(merged.magnets),
+    machines: sanitiseMachines(merged.machines),
+    rays: sanitiseRays(merged.rays),
+    forces: sanitiseViewed(merged.forces, defaultForces(), FORCE_VIEWS),
+    ripples: sanitiseViewed(merged.ripples, defaultRipples(), RIPPLE_VIEWS),
+    nuclear: sanitiseViewed(merged.nuclear, defaultNuclear(), NUCLEAR_VIEWS),
+    heat: sanitiseViewed(merged.heat, defaultHeat(), HEAT_VIEWS),
     geometry: sanitiseGeometry(merged.geometry),
     algorithms: sanitiseAlgorithms(merged.algorithms),
     numberTheory: sanitiseNumberTheory(merged.numberTheory),
     loan: sanitiseLoan(merged.loan),
+    fitting: sanitiseFitting(merged.fitting),
+  };
+}
+
+/* A column number is a promise about another part of the file. One that points
+ * past the last column would leave a series with no data and no name. */
+function sanitiseFitting(cfg: TabState['fitting']): TabState['fitting'] {
+  const exists = (c: unknown): c is number => Number.isInteger(c) && (c as number) >= 0 && (c as number) < cfg.columns.length;
+  return {
+    ...cfg,
+    moreY: [...new Set(cfg.moreY.filter(exists))],
+    xErrorColumn: exists(cfg.xErrorColumn) ? cfg.xErrorColumn : -1,
+    yErrorColumn: exists(cfg.yErrorColumn) ? cfg.yErrorColumn : -1,
   };
 }
 
@@ -257,8 +310,15 @@ const number = (v: unknown, fallback: number): number =>
 const text = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback);
 const flag = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
 
-function sanitiseMechanics(cfg: TabState['mechanics']): TabState['mechanics'] {
+function sanitiseMechanics(cfg: TabState['mechanics'], raw: unknown): TabState['mechanics'] {
   const w = isObject(cfg.world) ? (cfg.world as unknown as Record<string, unknown>) : {};
+  /* A new bench has masses that hit each other and arrows with their sizes
+   * written on. A file from before either existed says nothing about them, and
+   * there silence means what the scene did when it was saved. */
+  const saved = isObject(raw) ? raw : null;
+  const savedWorld = saved && isObject(saved.world) ? saved.world : null;
+  const collide = savedWorld && !('collide' in savedWorld) ? false : flag(w.collide, false);
+  const showForceValues = saved && !('showForceValues' in saved) ? false : cfg.showForceValues;
   const list = (v: unknown): Record<string, unknown>[] =>
     Array.isArray(v) ? v.filter(isObject) : [];
 
@@ -281,6 +341,9 @@ function sanitiseMechanics(cfg: TabState['mechanics']): TabState['mechanics'] {
     radius: Math.max(0, number(b.radius, 0.15)),
     label: text(b.label, `Body ${i + 1}`),
     colour: text(b.colour, SERIES_COLOURS[i % SERIES_COLOURS.length]),
+    // Only written down when the file does, so that a file from before these
+    // existed comes back out as it went in.
+    ...('shape' in b ? { shape: b.shape === 'block' ? ('block' as const) : ('ball' as const) } : {}),
     };
   });
   const known = new Set(bodies.map((b) => b.id));
@@ -294,6 +357,8 @@ function sanitiseMechanics(cfg: TabState['mechanics']): TabState['mechanics'] {
       length: typeof l.length === 'number' && Number.isFinite(l.length) ? l.length : null,
       stiffness: Math.max(0, number(l.stiffness, 100)),
       damping: Math.max(0, number(l.damping, 0)),
+      ...('acts' in l ? { acts: l.acts === 'push' || l.acts === 'pull' ? (l.acts as 'push' | 'pull') : ('both' as const) } : {}),
+      ...('limit' in l ? { limit: number(l.limit, 0) > 0 ? number(l.limit, 0) : null } : {}),
       label: text(l.label, `Link ${i + 1}`),
       colour: text(l.colour, '#cbd5e1'),
     }))
@@ -327,6 +392,23 @@ function sanitiseMechanics(cfg: TabState['mechanics']): TabState['mechanics'] {
     }))
     .filter((p) => known.has(p.a) && known.has(p.b));
 
+  const masses = new Set(bodies.filter((b) => b.kind === 'mass').map((b) => b.id));
+  const pushes = list(w.pushes)
+    .map((p, i) => ({
+      id: text(p.id, '') || uid(`push${i}`),
+      body: text(p.body, ''),
+      size: Math.max(0, number(p.size, 5)),
+      angle: number(p.angle, 0),
+      shape:
+        p.shape === 'build' || p.shape === 'pulse' || p.shape === 'repeat' ? (p.shape as PushShape) : ('steady' as const),
+      from: Math.max(0, number(p.from, 0)),
+      to: typeof p.to === 'number' && Number.isFinite(p.to) ? p.to : null,
+      frequency: Math.max(0, number(p.frequency, 1)),
+      label: text(p.label, 'Push'),
+      colour: text(p.colour, FORCE_COLOURS.push),
+    }))
+    .filter((p) => masses.has(p.body));
+
   const targets = new Set<string>([
     ...bodies.map((b) => b.id),
     ...links.map((l) => l.id),
@@ -341,10 +423,17 @@ function sanitiseMechanics(cfg: TabState['mechanics']): TabState['mechanics'] {
       colour: text(m.colour, SERIES_COLOURS[i % SERIES_COLOURS.length]),
       visible: flag(m.visible, true),
     }))
+    .filter((m) => m.kind in MEASUREMENT_INFO)
     .filter((m) => m.target === '' || targets.has(m.target) || m.kind in WORLD_MEASUREMENTS);
 
+  const forceLayout = (['apart', 'parts', 'slope', 'chain'] as const).find((l) => l === cfg.forceLayout) ?? 'apart';
   return {
     ...cfg,
+    showForceValues,
+    forceLayout,
+    forcesOn: masses.has(cfg.forcesOn) ? cfg.forcesOn : '',
+    forceScale: Math.max(0, cfg.forceScale),
+    plotMode: cfg.plotMode === 'phase' ? 'phase' : 'time',
     world: {
       gravity: number(w.gravity, 9.81),
       dragMode: w.dragMode === 'linear' || w.dragMode === 'quadratic' ? w.dragMode : ('none' as const),
@@ -353,15 +442,28 @@ function sanitiseMechanics(cfg: TabState['mechanics']): TabState['mechanics'] {
       links,
       surfaces,
       pulleys,
+      pushes,
+      collide,
+      bounce: Math.min(1, Math.max(0, number(w.bounce, 1))),
+      dragChangeAt: typeof w.dragChangeAt === 'number' && Number.isFinite(w.dragChangeAt) ? w.dragChangeAt : null,
+      dragLater: Math.max(0, number(w.dragLater, 1)),
+      chemical: Math.max(0, number(w.chemical, 0)),
+      datum: number(w.datum, 0),
     },
     measurements,
     selectedId: targets.has(cfg.selectedId ?? '') ? cfg.selectedId : null,
   };
 }
 
-const WORLD_MEASUREMENTS = { kinetic: 1, potential: 1, total: 1 };
+const WORLD_MEASUREMENTS = Object.fromEntries(
+  Object.entries(MEASUREMENT_INFO)
+    .filter(([, info]) => info.scope === 'world')
+    .map(([kind]) => [kind, 1]),
+);
 
-function sanitiseCircuits(cfg: TabState['circuits']): TabState['circuits'] {
+function sanitiseCircuits(cfg: TabState['circuits'], saved: unknown): TabState['circuits'] {
+  // Names and values used to be one switch.
+  const showNames = isObject(saved) && !('showNames' in saved) ? cfg.showValues : cfg.showNames;
   const w = isObject(cfg.world) ? (cfg.world as unknown as Record<string, unknown>) : {};
   const raw = Array.isArray(w.elements) ? w.elements.filter(isObject) : [];
   const elements = raw
@@ -369,6 +471,8 @@ function sanitiseCircuits(cfg: TabState['circuits']): TabState['circuits'] {
     .map((e, i) => {
       const kind = text(e.kind, 'wire') as Parameters<typeof defaultValues>[0];
       const values: Record<string, number> = { ...defaultValues(kind) };
+      // A lamp from before filaments heated up had one resistance and kept it.
+      if (kind === 'bulb' && !(isObject(e.values) && 'filament' in e.values)) values.filament = 0;
       if (isObject(e.values)) {
         for (const [k, v] of Object.entries(e.values)) {
           if (typeof v === 'number' && Number.isFinite(v)) values[k] = v;
@@ -396,13 +500,29 @@ function sanitiseCircuits(cfg: TabState['circuits']): TabState['circuits'] {
       colour: text(r.colour, SERIES_COLOURS[i % SERIES_COLOURS.length]),
       visible: flag(r.visible, true),
     }))
-    .filter((r) => ids.has(r.target));
+    .filter((r) => r.kind in READING_INFO && ids.has(r.target));
+
+  const dials = readDials(cfg.dials)
+    .filter((d) => dialOf({ elements, temperature: 0, light: 0, timestep: 0 }, d.id) !== null);
+  const kept = new Set(readings.map((r) => r.id));
+  const taken = (Array.isArray(cfg.taken) ? cfg.taken : [])
+    .filter(isObject)
+    .map((row) =>
+      Object.fromEntries(
+        Object.entries(row).filter((pair): pair is [string, number] => kept.has(pair[0]) && end(pair[1]) !== null),
+      ),
+    );
 
   return {
     ...cfg,
+    dials,
+    taken,
+    showNames,
+    plotMode: cfg.plotMode === 'phase' ? 'phase' : 'time',
     world: {
       elements,
       temperature: number(w.temperature, 25),
+      light: Math.max(0, number(w.light, ROOM_LIGHT)),
       timestep: Math.max(0, number(w.timestep, 0)),
     },
     readings,
@@ -410,6 +530,149 @@ function sanitiseCircuits(cfg: TabState['circuits']): TabState['circuits'] {
     // would silently disable the animation rather than pick a direction.
     flowMode: cfg.flowMode === 'electron' ? 'electron' : 'conventional',
     selectedId: ids.has(cfg.selectedId ?? '') ? cfg.selectedId : null,
+  };
+}
+
+/** A number, or null where there is none. */
+const end = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+const readDials = (dials: unknown): Dial[] =>
+  (Array.isArray(dials) ? dials : []).filter(isObject).map((d) => ({ id: text(d.id, ''), min: end(d.min), max: end(d.max) }));
+
+/** Numbers under known names, each within its own limits. */
+function readSettings(values: unknown, specs: [string, ValueSpec][]): Record<string, number> {
+  const given = isObject(values) ? values : {};
+  return Object.fromEntries(specs.map(([key, spec]) => [key, number(given[key], spec.default)]));
+}
+
+const MAGNET_VIEWS = new Set(['magnets', 'charges', 'rubbing', 'hanging', 'spark']);
+
+function sanitiseMagnets(cfg: TabState['magnets']): TabState['magnets'] {
+  const fallback = defaultMagnets();
+  const place = (raw: Record<string, unknown>, i: number) => ({
+    id: text(raw.id, '') || uid(`m${i}`),
+    x: Math.max(-1000, Math.min(1000, number(raw.x, 0))),
+    y: Math.max(-1000, Math.min(1000, number(raw.y, 0))),
+    angle: number(raw.angle, 0) % 360,
+    free: flag(raw.free, false),
+    label: text(raw.label, ''),
+  });
+  const values = (given: unknown, base: Record<string, number>): Record<string, number> => {
+    const from = isObject(given) ? given : {};
+    return Object.fromEntries(Object.entries(base).map(([key, value]) => [key, number(from[key], value)]));
+  };
+  const pieces: Piece[] = (Array.isArray(cfg.pieces) ? cfg.pieces : [])
+    .filter((p) => isObject(p) && PIECE_BY_KIND.has(text(p.kind, '') as PieceKind))
+    .slice(0, 40)
+    .map((p, i) => ({ ...place(p as unknown as Record<string, unknown>, i), kind: p.kind, values: values(p.values, pieceValues(p.kind)) }));
+  // Nothing on the board may be too thin to have two sides.
+  for (const p of pieces) for (const key of ['length', 'width']) if (key in p.values) p.values[key] = Math.max(0.1, Math.min(200, Math.abs(p.values[key])));
+  const charges: ChargePiece[] = (Array.isArray(cfg.charges) ? cfg.charges : [])
+    .filter((p) => isObject(p) && CHARGE_BY_KIND.has(text(p.kind, '') as ChargeKind))
+    .slice(0, 40)
+    .map((p, i) => ({ ...place(p as unknown as Record<string, unknown>, i), kind: p.kind, values: values(p.values, chargeValues(p.kind)) }));
+  for (const p of charges) for (const key of ['length', 'radius', 'mass']) if (key in p.values) p.values[key] = Math.max(0.01, Math.min(1000, Math.abs(p.values[key])));
+  const settings = readSettings(cfg.values, Object.entries(STATIC_SETTINGS).flatMap(([view, list]) => list.map((v): [string, ValueSpec] => [`${view}.${v.key}`, v])));
+  for (const key of ['hanging.mass', 'hanging.thread', 'hanging.apart', 'spark.gap', 'spark.dome', 'spark.ball']) settings[key] = Math.max(0.05, settings[key]);
+  const ids = new Set([...pieces, ...charges].map((p) => p.id));
+  return {
+    ...cfg,
+    view: MAGNET_VIEWS.has(text(cfg.view, '')) ? cfg.view : fallback.view,
+    tool: text(cfg.tool, 'select') as TabState['magnets']['tool'],
+    pieces,
+    charges,
+    selectedId: ids.has(cfg.selectedId ?? '') ? cfg.selectedId : null,
+    lines: Math.max(2, Math.min(80, Math.round(number(cfg.lines, fallback.lines)))),
+    lineScale: end(cfg.lineScale) !== null && Number(cfg.lineScale) > 0 ? Number(cfg.lineScale) : null,
+    marks: (Array.isArray(cfg.marks) ? cfg.marks : []).filter(isObject).map((m) => ({ x: number(m.x, 0), y: number(m.y, 0) })),
+    values: settings,
+    rod: cfg.rod === 'acetate' ? 'acetate' : 'polythene',
+    dials: readDials(cfg.dials).filter((d) => pieceDial(pieces, d.id) || chargeDial(charges, d.id) || d.id in settings),
+  };
+}
+
+/** The settings of a mode made of views: every one there is, and none that there is not. */
+function sanitiseViewed<V extends string, C extends ViewedConfig<V>>(cfg: C, fallback: C, views: ViewSpec<V>[]): C {
+  const values = readSettings(cfg.values, views.flatMap((v) => v.values.map((s): [string, ValueSpec] => [`${v.view}.${s.key}`, s])));
+  const given = isObject(cfg.choices) ? cfg.choices : {};
+  const choices = Object.fromEntries(
+    views.flatMap((v) =>
+      v.choices.map((c) => {
+        const chosen = given[`${v.view}.${c.key}`];
+        return [`${v.view}.${c.key}`, c.options.some((o) => o.value === chosen) ? String(chosen) : c.default];
+      }),
+    ),
+  );
+  return {
+    ...cfg,
+    view: views.some((v) => v.view === cfg.view) ? cfg.view : fallback.view,
+    values,
+    choices,
+    dials: readDials(cfg.dials).filter((d) => d.id in values || d.id in choices),
+    taken: readTaken(cfg.taken),
+  };
+}
+
+function readTaken(taken: unknown): Record<string, number>[] {
+  return (Array.isArray(taken) ? taken : [])
+    .filter(isObject)
+    .map((row) => Object.fromEntries(Object.entries(row).filter((pair): pair is [string, number] => end(pair[1]) !== null)));
+}
+
+function sanitiseRays(cfg: TabState['rays']): TabState['rays'] {
+  const fallback = defaultRays();
+  const optics: Optic[] = (Array.isArray(cfg.optics) ? cfg.optics : [])
+    .filter((o) => isObject(o) && OPTIC_BY_KIND.has(text(o.kind, '') as OpticKind))
+    .slice(0, 30)
+    .map((o, i) => {
+      const given: Record<string, unknown> = isObject(o.values) ? o.values : {};
+      const values = Object.fromEntries(Object.entries(opticValues(o.kind)).map(([key, value]) => [key, number(given[key], value)]));
+      for (const key of ['length', 'radius', 'height']) if (key in values) values[key] = Math.max(0.2, Math.min(200, Math.abs(values[key])));
+      if (o.kind === 'block') values.width = Math.max(0.2, Math.min(200, Math.abs(values.width)));
+      if ('index' in values) values.index = Math.max(1, Math.min(4, values.index));
+      if ('absorbs' in values) values.absorbs = Math.max(0, Math.min(99, values.absorbs));
+      if ('rays' in values) values.rays = Math.max(1, Math.min(40, Math.round(values.rays)));
+      return { id: text(o.id, '') || uid(`o${i}`), kind: o.kind, x: number(o.x, 0), y: number(o.y, 0), angle: number(o.angle, 0) % 360, label: text(o.label, ''), values };
+    });
+  const values = readSettings(cfg.values, RAY_VIEWS.flatMap((v) => v.values.map((s): [string, ValueSpec] => [`${v.view}.${s.key}`, s])));
+  for (const key of ['lens.focal', 'lens.object', 'lens.height']) values[key] = Math.max(0.1, Math.abs(values[key]));
+  const given = isObject(cfg.choices) ? cfg.choices : {};
+  const choices = Object.fromEntries(
+    RAY_VIEWS.flatMap((v) => v.choices.map((c) => [`${v.view}.${c.key}`, c.options.some((o) => o.value === given[`${v.view}.${c.key}`]) ? String(given[`${v.view}.${c.key}`]) : c.default])),
+  );
+  return {
+    ...cfg,
+    view: RAY_VIEWS.some((v) => v.view === cfg.view) ? cfg.view : fallback.view,
+    optics,
+    selectedId: optics.some((o) => o.id === cfg.selectedId) ? cfg.selectedId : null,
+    values,
+    choices,
+    dials: readDials(cfg.dials).filter((d) => d.id in values || opticDial(optics, d.id)),
+    taken: readTaken(cfg.taken),
+  };
+}
+
+function sanitiseMachines(cfg: TabState['machines']): TabState['machines'] {
+  const fallback = defaultMachines();
+  const values = readSettings(cfg.values, MACHINES.flatMap((m) => m.values.map((v): [string, ValueSpec] => [settingKey(m.view, v.key), v])));
+  const given = isObject(cfg.choices) ? cfg.choices : {};
+  const choices = Object.fromEntries(
+    MACHINES.flatMap((m) =>
+      m.choices.map((c) => {
+        const id = settingKey(m.view, c.key);
+        return [id, c.options.some((o) => o.value === given[id]) ? String(given[id]) : c.default];
+      }),
+    ),
+  );
+  return {
+    ...cfg,
+    view: MACHINES.some((m) => m.view === cfg.view) ? (cfg.view as MachineView) : fallback.view,
+    values,
+    choices,
+    dials: readDials(cfg.dials).filter((d) => d.id in values),
+    charted: (Array.isArray(cfg.charted) ? cfg.charted : []).filter((id): id is string => typeof id === 'string'),
+    yaw: number(cfg.yaw, fallback.yaw) % 360,
+    pitch: Math.max(-89, Math.min(89, number(cfg.pitch, fallback.pitch))),
   };
 }
 
@@ -825,16 +1088,18 @@ function sanitiseLoan(cfg: TabState['loan']): TabState['loan'] {
   };
 }
 
-const GEOMETRY_VIEWS = new Set(['construct', 'conics', 'transform']);
+const GEOMETRY_VIEWS = new Set(['construct', 'measure', 'conics', 'transform']);
 const GEO_KINDS = new Set([
   'point', 'pointOn', 'intersection', 'line', 'ray', 'segment', 'parallel', 'perpendicular',
   'circle', 'circleRadius', 'midpoint', 'bisector', 'angleBisector',
   'reflect', 'rotate', 'translate', 'dilate', 'conic', 'polygon',
+  'vector', 'resultant', 'part', 'path', 'trail', 'length', 'angle', 'bearing', 'area',
 ]);
 const GEO_TOOLS = new Set([
   'select', 'point', 'pointOn', 'intersection', 'segment', 'line', 'ray', 'circle', 'midpoint',
   'bisector', 'perpendicular', 'parallel', 'angleBisector', 'polygon', 'conic',
   'reflect', 'rotate', 'translate', 'dilate',
+  'shape', 'vector', 'resultant', 'across', 'up', 'path', 'trail', 'length', 'angle', 'bearing', 'area',
 ]);
 
 function sanitiseGeometry(cfg: TabState['geometry']): TabState['geometry'] {
@@ -847,7 +1112,7 @@ function sanitiseGeometry(cfg: TabState['geometry']): TabState['geometry'] {
     const o: Record<string, unknown> = isObject(raw) ? raw : {};
     const parents = (Array.isArray(o.parents) ? o.parents : [])
       .filter((v): v is string => typeof v === 'string')
-      .slice(0, 8);
+      .slice(0, 40);
     /* The optional fields stay optional.
      *
      * A line has no x, and a midpoint has no branch. Writing a zero into every
@@ -867,6 +1132,7 @@ function sanitiseGeometry(cfg: TabState['geometry']): TabState['geometry'] {
     if (typeof o.y === 'number' && Number.isFinite(o.y)) out.y = o.y;
     if (typeof o.value === 'number' && Number.isFinite(o.value)) out.value = o.value;
     if (typeof o.branch === 'number') out.branch = o.branch >= 1 ? 1 : 0;
+    if (o.dashed === true) out.dashed = true;
     return out;
   });
 
@@ -900,6 +1166,11 @@ function sanitiseGeometry(cfg: TabState['geometry']): TabState['geometry'] {
     // Zero or negative is not a conic, and infinity is not a number.
     eccentricity: Math.max(1e-4, Math.min(20, number(cfg.eccentricity, fallback.eccentricity))),
     showConicDetail: flag(cfg.showConicDetail, true),
+    squareIs: Math.abs(number(cfg.squareIs, 1)) || 1,
+    unit: text(cfg.unit, '').slice(0, 12),
+    snap: Math.max(0, Math.min(100, number(cfg.snap, 0))),
+    runner: idOf(cfg.runner),
+    showEquations: flag(cfg.showEquations, true),
   };
 }
 

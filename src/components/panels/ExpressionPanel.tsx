@@ -1,7 +1,14 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '../../core/store';
+import { readingError, usesPrevious } from '../../core/expressions';
 import { unboundSymbols } from '../../modes/graphing';
-import { BOUND_VARIABLES, type ExpressionItem, type ExpressionKind, type Parameter } from '../../core/types';
+import {
+  BOUND_VARIABLES,
+  type ExpressionItem,
+  type ExpressionKind,
+  type Parameter,
+  type PointShape,
+} from '../../core/types';
 import { SERIES_COLOURS } from '../../core/types';
 import { analyseExpression, MathField } from '../inputs/MathField';
 import { parsePoints } from '../../modes/graphing';
@@ -15,6 +22,8 @@ const KIND_OPTIONS: { value: ExpressionKind; label: string; prefix: string }[] =
   { value: 'implicit', label: 'Implicit relation', prefix: '0 =' },
   { value: 'inequality', label: 'Inequality region', prefix: '0 <' },
   { value: 'points', label: 'Point list', prefix: '·' },
+  { value: 'sequence', label: 'Sequence', prefix: 'uₙ =' },
+  { value: 'label', label: 'Text label', prefix: 'x =' },
   { value: 'definition', label: 'Definition', prefix: 'def' },
 ];
 
@@ -24,10 +33,12 @@ export function ExpressionPanel({
   expressions,
   parameters,
   definitionErrors,
+  defaultOpen = true,
 }: {
   expressions: ExpressionItem[];
   parameters: Parameter[];
   definitionErrors: Map<string, string>;
+  defaultOpen?: boolean;
 }) {
   const addExpression = useStore((s) => s.addExpression);
   const syncParameters = useStore((s) => s.syncParameters);
@@ -56,6 +67,7 @@ export function ExpressionPanel({
   return (
     <Collapsible
       title={`Expressions${expressions.length ? ` · ${expressions.length}` : ''}`}
+      defaultOpen={defaultOpen}
       actions={
         <IconButton title="Add an expression" onClick={() => addExpression('function')}>
           <IconPlus size={14} />
@@ -107,6 +119,25 @@ export function ExpressionPanel({
         >
           + Definition
         </button>
+      </div>
+      <div className="flex gap-1.5">
+        {(
+          [
+            ['points', '', '+ Points'],
+            ['sequence', '2n + 1', '+ Sequence'],
+            ['label', '0', '+ Label'],
+          ] as const
+        ).map(([kind, source, name]) => (
+          <button
+            key={kind}
+            type="button"
+            data-testid={`add-${kind}`}
+            className="flex-1 rounded-md border border-dashed border-edge py-1.5 text-2xs text-ink-faint transition-colors hover:border-edge-strong hover:text-ink-dim"
+            onClick={() => addExpression(kind, source)}
+          >
+            {name}
+          </button>
+        ))}
       </div>
     </Collapsible>
   );
@@ -167,7 +198,18 @@ function ExpressionRow({
   }, [expression.source, expression.kind, resolvable, definitionError]);
 
   const isParametric = expression.kind === 'parametric';
-  const prefix = PREFIX_BY_KIND.get(expression.kind) ?? '';
+  const isLabel = expression.kind === 'label';
+  const isSequence = expression.kind === 'sequence';
+  const hasPoints = expression.kind === 'points' || isSequence;
+  const recursive = isSequence && usesPrevious(expression.source);
+  const prefix = recursive ? 'uₙ₊₁ =' : (PREFIX_BY_KIND.get(expression.kind) ?? '');
+
+  const changeKind = (kind: ExpressionKind) => {
+    // A sequence counts from one whole number to another, and what is there
+    // already is usually a whole turn left over from a curve.
+    const counts = Number.isInteger(expression.tMin) && Number.isInteger(expression.tMax);
+    update(expression.id, { kind, ...(kind === 'sequence' && !counts ? { tMin: 1, tMax: 10 } : {}) });
+  };
 
   return (
     <div className="rounded-md border border-edge bg-surface-1 p-2">
@@ -186,7 +228,7 @@ function ExpressionRow({
         <Select
           className="flex-1"
           value={expression.kind}
-          onChange={(kind) => update(expression.id, { kind })}
+          onChange={changeKind}
           options={KIND_OPTIONS.map((k) => ({ value: k.value, label: k.label }))}
         />
         <IconButton
@@ -209,8 +251,44 @@ function ExpressionRow({
         prefix={prefix}
         placeholder={placeholderFor(expression.kind)}
         status={status}
-        preview={expression.kind !== 'points' && expression.kind !== 'definition'}
+        preview={expression.kind !== 'points' && expression.kind !== 'definition' && !isLabel}
       />
+
+      {isLabel && (
+        <>
+          <div className="mt-1.5">
+            <MathField
+              value={expression.source2}
+              onChange={(source2) => update(expression.id, { source2 })}
+              prefix="y ="
+              placeholder="0"
+              status={analyseExpression(expression.source2, resolvable)}
+              preview={false}
+            />
+          </div>
+          <input
+            className="input-base mt-1.5"
+            data-testid="label-words"
+            aria-label="Words of the label"
+            value={expression.label}
+            placeholder="What it says"
+            onChange={(e) => update(expression.id, { label: e.target.value })}
+          />
+        </>
+      )}
+
+      {recursive && (
+        <div className="mt-1.5">
+          <MathField
+            value={expression.source2}
+            onChange={(source2) => update(expression.id, { source2 })}
+            prefix="first term"
+            placeholder="1"
+            status={analyseExpression(expression.source2, known)}
+            preview={false}
+          />
+        </div>
+      )}
 
       {isParametric && (
         <div className="mt-1.5">
@@ -226,13 +304,13 @@ function ExpressionRow({
 
       {open && (
         <div className="mt-2 space-y-2 border-t border-edge pt-2">
-          {(isParametric || expression.kind === 'polar') && (
+          {(isParametric || isSequence || expression.kind === 'polar') && (
             <Row>
               <div className="flex-1">
-                <span className="field-label">{isParametric ? 't from' : 'θ from'}</span>
+                <span className="field-label">{isParametric ? 't from' : isSequence ? 'n from' : 'θ from'}</span>
                 <NumberField
                   value={expression.tMin}
-                  step={0.5}
+                  step={isSequence ? 1 : 0.5}
                   onChange={(tMin) => update(expression.id, { tMin })}
                 />
               </div>
@@ -240,47 +318,147 @@ function ExpressionRow({
                 <span className="field-label">to</span>
                 <NumberField
                   value={expression.tMax}
-                  step={0.5}
+                  step={isSequence ? 1 : 0.5}
                   onChange={(tMax) => update(expression.id, { tMax })}
+                />
+              </div>
+              {isSequence && !recursive && (
+                <div className="flex-1">
+                  <span className="field-label">In steps of</span>
+                  <NumberField
+                    value={expression.step}
+                    min={0.001}
+                    step={1}
+                    onChange={(step) => update(expression.id, { step })}
+                  />
+                </div>
+              )}
+            </Row>
+          )}
+
+          {expression.kind === 'function' && (
+            <Row>
+              <EndField name="Starts at x =" value={expression.from} onChange={(from) => update(expression.id, { from })} />
+              <EndField name="Ends at x =" value={expression.to} onChange={(to) => update(expression.id, { to })} />
+            </Row>
+          )}
+
+          {isLabel ? (
+            <Toggle
+              label="Mark the place with a dot"
+              checked={expression.dot}
+              onChange={(dot) => update(expression.id, { dot })}
+            />
+          ) : (
+            <Row>
+              <div className="flex-1">
+                <span className="field-label">{hasPoints && !expression.joined ? 'Size' : 'Line width'}</span>
+                <NumberField
+                  value={expression.width}
+                  min={0.5}
+                  max={12}
+                  step={0.5}
+                  onChange={(width) => update(expression.id, { width })}
+                />
+              </div>
+              <div className="flex-1">
+                <span className="field-label">Style</span>
+                <Select
+                  value={expression.style}
+                  onChange={(style) => update(expression.id, { style })}
+                  options={[
+                    { value: 'solid', label: 'Solid' },
+                    { value: 'dashed', label: 'Dashed' },
+                    { value: 'dotted', label: 'Dotted' },
+                  ]}
                 />
               </div>
             </Row>
           )}
 
-          <Row>
-            <div className="flex-1">
-              <span className="field-label">Line width</span>
-              <NumberField
-                value={expression.width}
-                min={0.5}
-                max={12}
-                step={0.5}
-                onChange={(width) => update(expression.id, { width })}
+          {!isLabel && (
+            <div>
+              <span className="field-label">Label</span>
+              <input
+                className="input-base"
+                value={expression.label}
+                placeholder={`Series ${index + 1}`}
+                onChange={(e) => update(expression.id, { label: e.target.value })}
               />
             </div>
-            <div className="flex-1">
-              <span className="field-label">Style</span>
-              <Select
-                value={expression.style}
-                onChange={(style) => update(expression.id, { style })}
-                options={[
-                  { value: 'solid', label: 'Solid' },
-                  { value: 'dashed', label: 'Dashed' },
-                  { value: 'dotted', label: 'Dotted' },
-                ]}
-              />
-            </div>
-          </Row>
-
-          <div>
-            <span className="field-label">Label</span>
-            <input
-              className="input-base"
-              value={expression.label}
-              placeholder={`Series ${index + 1}`}
-              onChange={(e) => update(expression.id, { label: e.target.value })}
+          )}
+          {!isLabel && (
+            <Toggle
+              label="Show in the key"
+              checked={expression.inKey}
+              onChange={(inKey) => update(expression.id, { inKey })}
             />
-          </div>
+          )}
+          {isLabel && (
+            <p className="text-2xs leading-relaxed text-ink-faint">
+              <span className="font-mono">{'{a}'}</span> in the words becomes the value of a, to three significant
+              figures. Any formula can go in the brackets, and it works in the names in the key as well.
+            </p>
+          )}
+
+          {hasPoints && (
+            <>
+              <Row>
+                <div className="flex-1">
+                  <span className="field-label">Plotted as</span>
+                  <Select
+                    value={expression.pointShape}
+                    onChange={(pointShape) => update(expression.id, { pointShape })}
+                    options={POINT_SHAPES}
+                  />
+                </div>
+              </Row>
+              <Toggle
+                label="Join them up"
+                checked={expression.joined}
+                onChange={(joined) => update(expression.id, { joined })}
+              />
+              {expression.joined && (
+                <Toggle
+                  label="Shade under the line"
+                  checked={expression.fill}
+                  onChange={(fill) => update(expression.id, { fill })}
+                />
+              )}
+            </>
+          )}
+
+          {isSequence && (
+            <Toggle
+              label="Plot the running total"
+              hint="Each point is the sum of all the terms so far."
+              checked={expression.runningTotal}
+              onChange={(runningTotal) => update(expression.id, { runningTotal })}
+            />
+          )}
+
+          {expression.kind === 'points' && (
+            <>
+              <Row>
+                <EndField
+                  name="Error bars ± x"
+                  value={expression.errorX}
+                  none="none"
+                  onChange={(errorX) => update(expression.id, { errorX })}
+                />
+                <EndField
+                  name="Error bars ± y"
+                  value={expression.errorY}
+                  none="none"
+                  onChange={(errorY) => update(expression.id, { errorY })}
+                />
+              </Row>
+              <p className="text-2xs leading-relaxed text-ink-faint">
+                A size such as <span className="font-mono">0.5</span>, or a rule such as{' '}
+                <span className="font-mono">0.05y</span> for 5% of each reading.
+              </p>
+            </>
+          )}
 
           {expression.kind === 'function' && (
             <>
@@ -348,8 +526,50 @@ function ExpressionRow({
   );
 }
 
+const POINT_SHAPES: { value: PointShape; label: string }[] = [
+  { value: 'circle', label: 'Dots' },
+  { value: 'cross', label: 'Crosses' },
+  { value: 'ring', label: 'Rings' },
+  { value: 'square', label: 'Squares' },
+  { value: 'none', label: 'Nothing' },
+];
+
+/** A short box for something optional: a number, or a formula for one. */
+function EndField({
+  name,
+  value,
+  none = 'no limit',
+  onChange,
+}: {
+  name: string;
+  value: string;
+  /** What leaving it blank means. */
+  none?: string;
+  onChange: (value: string) => void;
+}) {
+  const error = readingError(value);
+  return (
+    <div className="flex-1">
+      <span className="field-label">{name}</span>
+      <input
+        className={`input-base font-mono ${error ? '!border-rose-500/60' : ''}`}
+        aria-label={name}
+        value={value}
+        placeholder={none}
+        spellCheck={false}
+        title={error ?? undefined}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
+
 function placeholderFor(kind: ExpressionKind): string {
   switch (kind) {
+    case 'sequence':
+      return '3n + 2, or 2u + 1';
+    case 'label':
+      return '0';
     case 'parametric':
       return 'cos(3t)';
     case 'polar':

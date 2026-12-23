@@ -1,28 +1,42 @@
 import { useMemo } from 'react';
 import { useStore } from '../core/store';
 import type { TabState } from '../core/types';
+import { isEmbedded } from '../core/embed';
+import { labelText, rangeOf, typeset, within } from '../core/expressions';
 import { EvalScope } from '../core/math/scope';
 import { useScope } from '../hooks/useScope';
 import { buildGraphScene } from './graphing';
 import { Plot2D } from '../components/plot/Plot2D';
 import { usePlot2DRef } from '../components/shell/PlotContext';
+import { AxesPanel } from '../components/panels/AxesPanel';
 import { ExpressionPanel } from '../components/panels/ExpressionPanel';
 import { ParameterPanel } from '../components/panels/ParameterPanel';
 import { ViewPanel } from '../components/panels/ViewPanel';
 import { Callout, Collapsible } from '../components/ui/controls';
+import { axesOf, onAxis } from '../plot/axes';
 import { angleTicks, formatDegrees, formatPi, type PlotScene } from '../plot/scene';
 
 export function GraphingPanel({ tab }: { tab: TabState }) {
   const { definitionErrors } = useScope(tab.parameters, tab.expressions, tab.timeline.t, tab.angleMode);
+  /* Somebody making a graph starts from its formulas. Somebody who has been
+   * given one in a lesson starts from its sliders, and a page of formulas in
+   * front of them is something to scroll past. */
+  const slidersFirst = isEmbedded() && tab.parameters.length > 0;
+  const expressions = (
+    <ExpressionPanel
+      expressions={tab.expressions}
+      parameters={tab.parameters}
+      definitionErrors={definitionErrors}
+      defaultOpen={!slidersFirst}
+    />
+  );
   return (
     <>
-      <ExpressionPanel
-        expressions={tab.expressions}
-        parameters={tab.parameters}
-        definitionErrors={definitionErrors}
-      />
+      {!slidersFirst && expressions}
       <ParameterPanel parameters={tab.parameters} />
       <GraphNotes tab={tab} />
+      {slidersFirst && expressions}
+      <AxesPanel tab={tab} />
       <ViewPanel tab={tab} />
     </>
   );
@@ -38,8 +52,9 @@ function GraphNotes({ tab }: { tab: TabState }) {
         scope,
         view: { ...tab.viewport, width: 900, height: 560 },
         detailed: false,
+        axes: tab.axes,
       }),
-    [tab.expressions, tab.viewport, scope],
+    [tab.expressions, tab.viewport, tab.axes, scope],
   );
 
   if (!result.notes.length && !result.errors.length) return null;
@@ -98,6 +113,7 @@ export function GraphingSurface({ tab }: { tab: TabState }) {
       xLabel: tab.angleTicks ? (tab.angleMode === 'deg' ? 'x (degrees)' : 'x (radians)') : 'x',
       yLabel: 'y',
       ...angular,
+      ...axesOf(tab.axes),
     };
   }, [
     tab.expressions,
@@ -108,6 +124,7 @@ export function GraphingSurface({ tab }: { tab: TabState }) {
     tab.timeline.playing,
     tab.angleMode,
     tab.angleTicks,
+    tab.axes,
     scope,
   ]);
 
@@ -116,16 +133,24 @@ export function GraphingSurface({ tab }: { tab: TabState }) {
   const readout = useMemo(() => {
     const fns = tab.expressions
       .filter((e) => e.visible && e.kind === 'function' && e.source.trim())
-      .map((e) => ({ label: e.label || e.source, fn: scope.compile1(e.source, 'x') }));
+      .map((e) => {
+        const { fn, error } = scope.compile1(e.source, 'x');
+        const range = rangeOf(e, scope);
+        return { label: labelText(e.label, scope) || e.source, fn: within(fn, range), error: error ?? range.error };
+      });
+    const { xName, yName } = tab.axes;
     return (x: number, y: number) => {
-      const parts = [`x ${fmt(x)}   y ${fmt(y)}`];
+      const here = [onAxis(xName, 'x', fmt(x)), onAxis(yName, 'y', fmt(y))];
+      // Named axes are longer than "x" and "y", and side by side they would
+      // stretch the readout across the plot it is there to explain.
+      const parts = xName.trim() || yName.trim() ? here : [here.join('   ')];
       for (const f of fns.slice(0, 3)) {
-        if (f.fn.error) continue;
-        parts.push(`${truncate(f.label)} = ${fmt(f.fn.fn(x))}`);
+        if (f.error) continue;
+        parts.push(`${truncate(f.label)} = ${fmt(f.fn(x))}`);
       }
       return parts.join('\n');
     };
-  }, [tab.expressions, scope]);
+  }, [tab.expressions, tab.axes, scope]);
 
   return (
     <Plot2D
@@ -147,8 +172,12 @@ export function graphingCsv(tab: TabState): string | null {
   const scope = new EvalScope({}, tab.angleMode);
   for (const p of tab.parameters) scope.set(p.name, p.value);
   scope.set('time', tab.timeline.t);
-  const compiled = functions.map((e) => ({ label: e.label || e.source, ...scope.compile1(e.source, 'x') }));
-  const rows: string[] = ['x,' + compiled.map((c) => JSON.stringify(c.label)).join(',')];
+  const compiled = functions.map((e) => ({
+    label: labelText(e.label, scope) || e.source,
+    fn: within(scope.compile1(e.source, 'x').fn, rangeOf(e, scope)),
+  }));
+  const across = tab.axes.xName.trim() ? JSON.stringify(typeset(tab.axes.xName.trim())) : 'x';
+  const rows: string[] = [`${across},${compiled.map((c) => JSON.stringify(c.label)).join(',')}`];
   const n = 1000;
   for (let i = 0; i <= n; i++) {
     const x = tab.viewport.xMin + ((tab.viewport.xMax - tab.viewport.xMin) * i) / n;

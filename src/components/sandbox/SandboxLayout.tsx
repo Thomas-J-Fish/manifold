@@ -34,6 +34,8 @@ function saveSplit(storageKey: string, fraction: number): void {
  * putting it in the project file would mean every drag of the divider marked
  * the project unsaved — which is the kind of small dishonesty that teaches
  * people to ignore the unsaved-changes dot.
+ *
+ * With no instruments there is nothing to split, and the bench has all of it.
  */
 export function SandboxLayout({
   canvas,
@@ -76,6 +78,8 @@ export function SandboxLayout({
       window.removeEventListener('pointerup', stop);
     };
   }, [onMove]);
+
+  if (!instruments) return <div className="relative h-full w-full min-w-0">{canvas}</div>;
 
   return (
     <div ref={containerRef} className="flex h-full w-full min-w-0">

@@ -14,6 +14,7 @@
  * The view itself is components/shell/LessonView.tsx.
  */
 
+import { formulasOf } from './expressions';
 import { MODE_BY_ID, type TabState } from './types';
 
 const hasFlag = (name: string, search: string): boolean => new URLSearchParams(search).get(name) === '1';
@@ -51,7 +52,9 @@ const MENTIONS_TIME = /(^|[^\p{L}\p{N}_])time(?![\p{L}\p{N}_])/u;
  *  `time` written into one of its formulas. `also` is any the mode adds. */
 function sweeps(tab: TabState, also: string[] = []): boolean {
   if (tab.parameters.some((p) => p.animated)) return true;
-  const formulas = tab.expressions.filter((e) => e.visible).flatMap((e) => [e.source, e.source2]);
+  const formulas = tab.expressions
+    .filter((e) => e.visible)
+    .flatMap((e) => (e.kind === 'definition' ? [e.source] : formulasOf(e).map((f) => f.text)));
   return [...formulas, ...also].some((text) => MENTIONS_TIME.test(text));
 }
 
@@ -67,6 +70,8 @@ export function usesClock(tab: TabState): boolean {
   switch (tab.mode) {
     case 'graphing':
       return sweeps(tab);
+    case 'geometry':
+      return tab.geometry.runner !== null;
     case 'linear-algebra':
       return tab.linalg.view === 'transform2d' || tab.linalg.view === 'transform3d';
     case 'calculus':
@@ -78,6 +83,22 @@ export function usesClock(tab: TabState): boolean {
     case 'circuits':
       // A steady circuit still moves: the dots follow the charge.
       return tab.circuits.analysis === 'transient' || tab.circuits.showCurrent;
+    case 'magnets':
+      if (tab.magnets.view === 'magnets') return tab.magnets.pieces.some((p) => p.free);
+      return tab.magnets.view !== 'charges' || tab.magnets.charges.some((p) => p.free);
+    case 'machines':
+      // A wire that has finished swinging has nothing left to do.
+      return tab.machines.view !== 'wire';
+    case 'rays':
+      return tab.rays.view === 'earth' || (tab.rays.view === 'board' && tab.rays.showFronts);
+    case 'heat':
+      return true;
+    case 'nuclear':
+      return tab.nuclear.view !== 'atom' && tab.nuclear.view !== 'series';
+    case 'ripples':
+      return true;
+    case 'forces':
+      return true;
     case 'quantum':
       return tab.quantum.world.view === 'evolve';
     case 'waves':
@@ -105,5 +126,7 @@ export function withSelectTool(tab: TabState): TabState {
     mechanics: { ...tab.mechanics, tool: 'select' },
     circuits: { ...tab.circuits, tool: 'select' },
     quantum: { ...tab.quantum, tool: 'select' },
+    magnets: { ...tab.magnets, tool: 'select' },
+    rays: { ...tab.rays, tool: 'select' },
   };
 }

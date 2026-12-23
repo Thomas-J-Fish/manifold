@@ -23,6 +23,13 @@ export type TabMode =
   | 'fitting'
   | 'mechanics'
   | 'circuits'
+  | 'magnets'
+  | 'machines'
+  | 'rays'
+  | 'forces'
+  | 'ripples'
+  | 'nuclear'
+  | 'heat'
   | 'quantum'
   | 'chemistry'
   | 'waves'
@@ -209,6 +216,70 @@ export const MODES: ModeInfo[] = [
     supportsTimeline: true,
   },
   {
+    id: 'rays',
+    category: 'physics',
+    name: 'Rays, Lenses & Colour',
+    short: 'Rays',
+    blurb: 'A ray box with mirrors, blocks and prisms, angles measured as you go. Lens diagrams, filters and coloured surfaces, and earthquake waves through the Earth.',
+    surface: 'custom',
+    supportsTimeline: true,
+  },
+  {
+    id: 'heat',
+    category: 'physics',
+    name: 'Heating & States of Matter',
+    short: 'Heating',
+    blurb: 'Particles that attract, so they freeze, melt and boil. Heaters, joulemeters and heating curves for real substances, warmth through walls, and bodies warmed by radiation alone.',
+    surface: 'custom',
+    supportsTimeline: true,
+  },
+  {
+    id: 'nuclear',
+    category: 'physics',
+    name: 'Atoms & Nuclei',
+    short: 'Nuclear',
+    blurb: 'Build atoms, isotopes and ions. Electrons changing level. Alphas at gold foil, radiation and what stops it, random decay, decay equations, and chain reactions with control rods to move.',
+    surface: 'custom',
+    supportsTimeline: true,
+  },
+  {
+    id: 'ripples',
+    category: 'physics',
+    name: 'Ripples & Particle Waves',
+    short: 'Ripples',
+    blurb: 'A ripple tank seen from above, with a dipper, barriers, gaps and shallow water. And the particles of the air, a rope and a pond as a wave goes through them.',
+    surface: 'custom',
+    supportsTimeline: true,
+  },
+  {
+    id: 'forces',
+    category: 'physics',
+    name: 'Moments, Pressure & Orbits',
+    short: 'Forces',
+    blurb: 'Beams to balance, levers and gears. Pressure growing with depth, and what floats or sinks. Satellites and planets held in orbit, or not, by gravity.',
+    surface: 'custom',
+    supportsTimeline: true,
+  },
+  {
+    id: 'magnets',
+    category: 'physics',
+    name: 'Magnets & Charges',
+    short: 'Magnets',
+    blurb:
+      'Magnets, coils, wires and iron to push about, with the field lines and the forces worked out as you go. Charges and plates likewise, and static electricity up to the spark.',
+    surface: 'custom',
+    supportsTimeline: true,
+  },
+  {
+    id: 'machines',
+    category: 'physics',
+    name: 'Motors, Generators & Transformers',
+    short: 'Machines',
+    blurb: 'The force on a wire, a coil that is a motor or a generator, a magnet and a coil, a loudspeaker, a transformer and the National Grid.',
+    surface: 'custom',
+    supportsTimeline: true,
+  },
+  {
     id: 'quantum',
     category: 'physics',
     name: 'Quantum Mechanics',
@@ -277,9 +348,9 @@ export const MODES: ModeInfo[] = [
     category: 'mathematics',
     name: 'Geometry & Constructions',
     short: 'Geometry',
-    blurb: 'Compass and straightedge, conics from focus and directrix, transformations, and figures that hold together when you drag them.',
+    blurb: 'Compass and straightedge, arrows, lengths, angles and bearings, conics, transformations, and figures that hold together when you drag them.',
     surface: '2d',
-    supportsTimeline: false,
+    supportsTimeline: true,
   },
   {
     id: 'number-theory',
@@ -337,6 +408,8 @@ export interface Parameter {
   id: string;
   /** The variable name expressions refer to. */
   name: string;
+  /** What it stands for, with its unit: "reaction time (s)". Shown on the slider. */
+  meaning: string;
   value: number;
   min: number;
   max: number;
@@ -355,6 +428,8 @@ export type ExpressionKind =
   | 'implicit'
   | 'inequality'
   | 'points'
+  | 'sequence'
+  | 'label'
   | 'definition';
 
 /* The variables each kind of expression has bound for it during evaluation.
@@ -374,26 +449,41 @@ export const BOUND_VARIABLES: Record<ExpressionKind, readonly string[]> = {
   implicit: ['x', 'y'],
   inequality: ['x', 'y'],
   points: [],
+  // `u` is the term before, so that u → 2u + 1 can be written as it is said.
+  sequence: ['n', 'u'],
+  label: [],
   definition: [],
 };
 
 export type LineStyle = 'solid' | 'dashed' | 'dotted';
 
+/** `none` leaves only the line, for points that are joined. */
+export type PointShape = 'circle' | 'square' | 'cross' | 'ring' | 'none';
+
 export interface ExpressionItem {
   id: string;
   kind: ExpressionKind;
-  /** The primary expression, or x(t) for parametric, or the definition text. */
+  /** The primary expression, or x(t) for parametric, or the definition text.
+   *  For a text label, how far across it goes. */
   source: string;
-  /** y(t) for parametric curves. */
+  /** y(t) for parametric curves; how far up for a text label; the first term
+   *  of a sequence whose rule needs one. */
   source2: string;
-  /** Parameter range for parametric and polar curves. */
+  /** Parameter range for parametric and polar curves, and the first and last
+   *  n of a sequence. */
   tMin: number;
   tMax: number;
+  /** Gap between one n and the next in a sequence. */
+  step: number;
+  /** Where a function starts and stops, as expressions so that a slider can
+   *  move them. Blank means it goes on for ever. */
+  from: string;
+  to: string;
   colour: string;
   visible: boolean;
   width: number;
   style: LineStyle;
-  /** Shade the region under a curve, or the satisfying region of an inequality. */
+  /** Shade the region under a curve or a joined line. */
   fill: boolean;
   /** Overlay the numerical derivative. */
   showDerivative: boolean;
@@ -403,7 +493,36 @@ export interface ExpressionItem {
   integralTo: number;
   /** Mark roots, extrema and y-intercepts. */
   showFeatures: boolean;
+  /** Join the points of a list or a sequence with straight lines. */
+  joined: boolean;
+  pointShape: PointShape;
+  /** Half the length of each error bar, in x and y. Blank means none. */
+  errorX: string;
+  errorY: string;
+  /** Plot the running total of a sequence rather than its terms. */
+  runningTotal: boolean;
+  /** Mark the place a text label is about with a dot. */
+  dot: boolean;
+  /** Give it a line in the key. Off for guide lines, which are not a thing
+   *  being compared with the others. */
+  inKey: boolean;
+  /** The name in the key, or the words of a text label. `{a}` in it is
+   *  replaced by the value of a. */
   label: string;
+}
+
+export type KeyPlace = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'hidden';
+
+/** What the axes of a graph say, for modes whose axes have no meaning of their own. */
+export interface AxesConfig {
+  /** Quantity and unit, such as "time (s)". Blank keeps the mode's own name. */
+  xName: string;
+  yName: string;
+  /** Off for a sketch graph, where the shape matters and the values do not. */
+  xNumbers: boolean;
+  yNumbers: boolean;
+  /** Which corner the key goes in. */
+  key: KeyPlace;
 }
 
 export interface Timeline {
@@ -582,6 +701,17 @@ export interface FittingConfig {
   rows: (number | string)[][];
   xColumn: number;
   yColumn: number;
+  /** Other columns plotted against the same x, each fitted on its own. */
+  moreY: number[];
+  /** Error bars: a column holding a size for each point, or −1 to use one
+   *  fixed size for them all. Zero is no error bar. */
+  xErrorColumn: number;
+  xErrorFixed: number;
+  yErrorColumn: number;
+  yErrorFixed: number;
+  /** The steepest and shallowest straight lines through every error bar. */
+  showExtremes: boolean;
+  showFit: boolean;
   model: 'linear' | 'polynomial' | 'nonlinear';
   degree: number;
   nonlinearId: string;
@@ -589,6 +719,7 @@ export interface FittingConfig {
   showBand: boolean;
   confidence: number;
   pointSize: number;
+  pointShape: Exclude<PointShape, 'none'>;
   sourceName: string;
 }
 
@@ -606,7 +737,13 @@ export type MechanicsTool =
   | 'rope'
   | 'spring'
   | 'surface'
-  | 'pulley';
+  | 'pulley'
+  | 'push';
+
+/** How the forces on a mass are laid out: each from its edge; each split into
+ * level and upright parts, or into parts along and square to the surface it is
+ * on; or end to end so they add up. */
+export type ForceLayout = 'apart' | 'parts' | 'slope' | 'chain';
 
 export interface MechanicsConfig {
   world: import('./physics/mechanics').MechanicsWorld;
@@ -616,9 +753,23 @@ export interface MechanicsConfig {
   /** Grid spacing in metres; 0 places freely. */
   snap: number;
   showForces: boolean;
+  /** The name and size of each force, beside its arrow. */
+  showForceValues: boolean;
+  /** The one force that would do the same as all of them. */
+  showResultant: boolean;
+  /** The other half of each pair, on the surface, peg or fixed point. */
+  showForcePairs: boolean;
+  forceLayout: ForceLayout;
+  /** Id of the one mass whose forces are drawn; empty for all of them. */
+  forcesOn: string;
+  /** The force in newtons drawn as a full-length arrow; 0 picks one to suit
+   * the run. Set it to compare two scenes at the same scale. */
+  forceScale: number;
   showVelocities: boolean;
   showTrails: boolean;
   showEnergy: boolean;
+  /** Momentum just before and just after the last collision. */
+  showImpact: boolean;
   showEquations: boolean;
   /** Names, masses and friction coefficients written on the bench itself. */
   showValues: boolean;
@@ -628,9 +779,26 @@ export interface MechanicsConfig {
   phaseY: string;
 }
 
+/** A setting kept beside the readings, where it can be changed without opening
+ * the controls: "temperature", "light", or a part's id, a dot and the name of
+ * its value. The ends are the part's own unless the scene narrows them. */
+export interface Dial {
+  id: string;
+  min: number | null;
+  max: number | null;
+}
+
 export interface CircuitConfig {
   world: import('./physics/circuit').CircuitWorld;
   readings: import('./physics/circuit').Reading[];
+  dials: Dial[];
+  /** Readings taken by hand in the steady state, each by the id of the reading
+   * it came from. */
+  taken: Record<string, number>[];
+  /** Plot readings against time, or one against another. */
+  plotMode: 'time' | 'phase';
+  phaseX: string;
+  phaseY: string;
   /** The palette item armed for placement, or 'select'. */
   tool: string;
   orientation: 'h' | 'v';
@@ -640,6 +808,8 @@ export interface CircuitConfig {
    * with the electrons, which drift the other way. */
   flowMode: 'conventional' | 'electron';
   showNodeVoltages: boolean;
+  /** What each part is called, and what its value is or its meter reads. */
+  showNames: boolean;
   showValues: boolean;
   showEquations: boolean;
   /** Steady state, or the transient played against the clock. */
@@ -740,6 +910,17 @@ export type GeoTool =
   | 'parallel'
   | 'angleBisector'
   | 'polygon'
+  | 'shape'
+  | 'vector'
+  | 'resultant'
+  | 'across'
+  | 'up'
+  | 'path'
+  | 'trail'
+  | 'length'
+  | 'angle'
+  | 'bearing'
+  | 'area'
   | 'conic'
   | 'reflect'
   | 'rotate'
@@ -748,7 +929,7 @@ export type GeoTool =
 
 export interface GeometryConfig {
   /** Which group of tools the panel offers. All three share one figure. */
-  view: 'construct' | 'conics' | 'transform';
+  view: 'construct' | 'measure' | 'conics' | 'transform';
   objects: import('./math/geometry').GeoObject[];
   tool: GeoTool;
   /** Ids picked so far towards the armed tool's parents. */
@@ -766,6 +947,14 @@ export interface GeometryConfig {
   eccentricity: number;
   /** Draw the axes, foci and asymptotes of any conic in the figure. */
   showConicDetail: boolean;
+  /** What one square stands for: `5` and `km`, say, for a scale drawing. */
+  squareIs: number;
+  unit: string;
+  /** Points that are dragged or put down land on multiples of this. Zero is anywhere. */
+  snap: number;
+  /** A point on a path that the clock carries along it. */
+  runner: string | null;
+  showEquations: boolean;
 }
 
 export interface NumberTheoryConfig {
@@ -871,6 +1060,105 @@ export interface ReactionsConfig {
   arrheniusTo: number;
 }
 
+/** Magnets and charges: what the space around them is like, and what they do to
+ * one another. */
+export interface MagnetsConfig {
+  view: 'magnets' | 'charges' | import('./physics/charges').StaticView;
+  tool: 'select' | import('./physics/magnets').PieceKind | import('./physics/charges').ChargeKind;
+  pieces: import('./physics/magnets').Piece[];
+  charges: import('./physics/charges').ChargePiece[];
+  selectedId: string | null;
+  showLines: boolean;
+  /** How many field lines: across the board for magnets, from the largest charge for charges. */
+  lines: number;
+  /** The flux between neighbouring lines, in webers per metre, once it has been
+   * fixed: then a stronger magnet has more lines. Null spaces them to fit. */
+  lineScale: number | null;
+  /** A grid of arrows, all one length, pointing along the field. */
+  showArrows: boolean;
+  showForces: boolean;
+  showPotential: boolean;
+  showNames: boolean;
+  /** Dots left by a plotting compass, in centimetres. */
+  marks: { x: number; y: number }[];
+  /** Settings of the views that are not boards, under `view.key`. */
+  values: Record<string, number>;
+  rod: import('./physics/charges').RodKind;
+  dials: Dial[];
+  showEquations: boolean;
+}
+
+/** Motors, generators, transformers and their relations. */
+export interface MachinesConfig {
+  view: import('./physics/machines').MachineView;
+  values: Record<string, number>;
+  choices: Record<string, string>;
+  dials: Dial[];
+  /** Which of the machine's quantities are charted, under `view.id`. */
+  charted: string[];
+  /** Where the machine is seen from, in degrees. */
+  yaw: number;
+  pitch: number;
+  showField: boolean;
+  showForces: boolean;
+  showCurrent: boolean;
+  showNames: boolean;
+  showEquations: boolean;
+}
+
+/** What every mode made of several pictures keeps. */
+export interface ViewedConfig<V extends string> {
+  view: V;
+  /** Under `view.key`, so that every view keeps its own. */
+  values: Record<string, number>;
+  choices: Record<string, string>;
+  /** Numbers and choices kept beside the readings, by the same names. */
+  dials: Dial[];
+  /** Readings written down by hand, one entry for each column of each row. */
+  taken: Record<string, number>[];
+  up: string;
+  across: string;
+  showEquations: boolean;
+}
+
+/** Light on a bench, lenses, colour, and earthquake waves. */
+export interface RaysConfig {
+  view: import('./physics/rayViews').RayView;
+  tool: 'select' | import('./physics/optics').OpticKind;
+  optics: import('./physics/optics').Optic[];
+  selectedId: string | null;
+  values: Record<string, number>;
+  choices: Record<string, string>;
+  dials: Dial[];
+  /** Angles written down by hand, one entry for each reading of each row. */
+  taken: Record<string, number>[];
+  /** Which angle is plotted up and which across. */
+  up: string;
+  across: string;
+  showAngles: boolean;
+  /** Follow the weaker ray at each surface as well. */
+  showPartial: boolean;
+  showFronts: boolean;
+  showNames: boolean;
+  showEquations: boolean;
+}
+
+/** Heating & States of Matter. */
+export interface HeatConfig extends ViewedConfig<import('./physics/heatViews').HeatView> {
+}
+
+/** Atoms & Nuclei. */
+export interface NuclearConfig extends ViewedConfig<import('./physics/nuclearViews').NuclearView> {
+}
+
+/** Ripples & Particle Waves. */
+export interface RipplesConfig extends ViewedConfig<import('./physics/rippleViews').RippleView> {
+}
+
+/** Moments, Pressure & Orbits. */
+export interface ForcesConfig extends ViewedConfig<import('./physics/forceViews').ForceView> {
+}
+
 export interface ThermoConfig {
   view: 'box' | 'speeds' | 'cycle' | 'gaslaw';
   count: number;
@@ -944,6 +1232,7 @@ export interface TabState {
   showCrosshair: boolean;
   /** Lock the y scale to the x scale so circles look circular. */
   squareAxes: boolean;
+  axes: AxesConfig;
   /**
    * What an angle means in this tab's expressions.
    *
@@ -983,6 +1272,13 @@ export interface TabState {
   optimisation: OptimisationConfig;
   reactions: ReactionsConfig;
   thermodynamics: ThermoConfig;
+  magnets: MagnetsConfig;
+  machines: MachinesConfig;
+  rays: RaysConfig;
+  forces: ForcesConfig;
+  ripples: RipplesConfig;
+  nuclear: NuclearConfig;
+  heat: HeatConfig;
   geometry: GeometryConfig;
   algorithms: AlgorithmsConfig;
   numberTheory: NumberTheoryConfig;

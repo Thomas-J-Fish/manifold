@@ -164,6 +164,104 @@ export function linearFit(
   return { ...fit, slope, intercept, predict: (v) => intercept + slope * v };
 }
 
+export interface StraightLine {
+  slope: number;
+  intercept: number;
+}
+
+/**
+ * The lines of greatest and least gradient that pass through every error bar,
+ * which is how the uncertainty in a gradient is found by hand: draw the two
+ * worst lines the readings allow, and take half the difference.
+ *
+ * "Through the bars of a point" means through the box they span, so an error
+ * in x counts for as much as the slope makes it. Returns nothing when no
+ * straight line gets through all of them, which is itself a result: either the
+ * bars are too small or the relationship is not a straight line.
+ *
+ * For a given gradient m the intercept is squeezed between two bounds, one from
+ * the tops of the bars and one from the bottoms. The room left between them is
+ * concave in m on each side of zero, so there is one stretch of gradients that
+ * fit on each side and its ends can be closed in on by halving.
+ */
+export function extremeLines(
+  x: readonly number[],
+  y: readonly number[],
+  ex: readonly number[],
+  ey: readonly number[],
+): { greatest: StraightLine; least: StraightLine } | null {
+  const n = Math.min(x.length, y.length);
+  if (n < 2) return null;
+
+  const { min: xMin, max: xMax } = extentOf(x);
+  const { min: yMin, max: yMax } = extentOf(y);
+  const tallest = Math.max(...Array.from(ey), 0);
+  const spanX = xMax - xMin;
+  const spanY = yMax - yMin + 2 * tallest || 1;
+  if (!(spanX > 0)) return null;
+
+  const bounds = (m: number): [number, number] => {
+    let above = Infinity;
+    let below = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const reach = (ey[i] ?? 0) + Math.abs(m) * (ex[i] ?? 0);
+      const c = y[i] - m * x[i];
+      above = Math.min(above, c + reach);
+      below = Math.max(below, c - reach);
+    }
+    return [below, above];
+  };
+  const room = (m: number): number => {
+    const [below, above] = bounds(m);
+    return above - below;
+  };
+  // Readings that lie exactly on a line leave no room at all, and rounding can
+  // make that very slightly less than none.
+  const tolerance = spanY * 1e-10;
+  const fits = (m: number) => room(m) >= -tolerance;
+
+  /** The gradients that fit on one side of zero, as sizes. */
+  const side = (sign: 1 | -1): [number, number] | null => {
+    let far = spanY / spanX;
+    let doublings = 0;
+    while (room(sign * far) >= room(sign * far * 0.5) || fits(sign * far)) {
+      far *= 2;
+      // Bars so wide that even a vertical line fits: there is no steepest one.
+      if (++doublings > 60) return null;
+    }
+    let [lo, hi] = [0, far];
+    for (let i = 0; i < 200; i++) {
+      const third = (hi - lo) / 3;
+      if (room(sign * (lo + third)) < room(sign * (hi - third))) lo += third;
+      else hi -= third;
+    }
+    const best = (lo + hi) / 2;
+    if (!fits(sign * best)) return null;
+
+    const edge = (inside: number, outside: number): number => {
+      if (fits(sign * outside)) return outside;
+      let [a, b] = [inside, outside];
+      for (let i = 0; i < 100; i++) {
+        const middle = (a + b) / 2;
+        if (fits(sign * middle)) a = middle;
+        else b = middle;
+      }
+      return a;
+    };
+    return [edge(best, 0), edge(best, far)];
+  };
+
+  const up = side(1);
+  const down = side(-1);
+  const gradients = [...(up ?? []), ...(down ?? []).map((m) => -m)];
+  if (!gradients.length) return null;
+  const line = (slope: number): StraightLine => {
+    const [below, above] = bounds(slope);
+    return { slope, intercept: (below + above) / 2 };
+  };
+  return { greatest: line(Math.max(...gradients)), least: line(Math.min(...gradients)) };
+}
+
 // ------------------------------------------------------------------ nonlinear
 
 export interface NonlinearModel {

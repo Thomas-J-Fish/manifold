@@ -1,20 +1,22 @@
 import { useMemo, useState } from 'react';
 import { bridge } from '../core/bridge';
 import { useStore } from '../core/store';
-import type { FittingConfig, TabState } from '../core/types';
+import { quantity, typeset } from '../core/expressions';
+import { SERIES_COLOURS, type FittingConfig, type TabState } from '../core/types';
 import {
   NONLINEAR_MODELS,
   confidenceBand,
+  extremeLines,
   levenbergMarquardt,
   linearFit,
   parseDelimited,
   polynomialFit,
-  type FitDiagnostics,
 } from '../core/math/fitting';
 import { correlation, extentOf, maxAbs, summarise } from '../core/math/stats';
 import { toCsv } from '../core/serialize';
 import { Plot2D } from '../components/plot/Plot2D';
 import { usePlot2DRef } from '../components/shell/PlotContext';
+import { AxesPanel } from '../components/panels/AxesPanel';
 import { Formula } from '../components/inputs/MathField';
 import {
   Button,
@@ -33,6 +35,8 @@ import {
   fmtP,
 } from '../components/ui/controls';
 import { IconUpload } from '../components/ui/Icons';
+import { extremesOf, fitColumn, type FitResult } from './fitting';
+import { axesOf } from '../plot/axes';
 import type { Layer, PlotScene } from '../plot/scene';
 import { withAlpha } from '../plot/scene';
 
@@ -40,89 +44,33 @@ const POINTS = '#38bdf8';
 const FIT = '#8b7cf6';
 const BAND = '#8b7cf6';
 const RESIDUAL = '#fb7185';
+const EXTREME = '#fbbf24';
+
+/* The first set of readings keeps its blue, and the rest take the colours a
+ * graph would give them, leaving out that blue and the purple of a fit. */
+const MORE_COLOURS = SERIES_COLOURS.filter((c) => c !== POINTS && c !== FIT);
+const moreColour = (i: number): string => MORE_COLOURS[i % MORE_COLOURS.length];
 
 /* ------------------------------------------------------------------ compute */
 
-interface FitResult {
-  fit: (FitDiagnostics & { predict: (x: number) => number }) | null;
-  model: (x: number, p: readonly number[]) => number;
-  xs: number[];
-  ys: number[];
-  error: string | null;
-  latex: string;
+function useFit(cfg: FittingConfig): FitResult {
+  return useMemo(() => fitColumn(cfg, cfg.yColumn), [cfg]);
 }
 
-function useFit(cfg: FittingConfig): FitResult {
-  return useMemo(() => {
-    const xs: number[] = [];
-    const ys: number[] = [];
-    for (const row of cfg.rows) {
-      const x = row[cfg.xColumn];
-      const y = row[cfg.yColumn];
-      if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
-        xs.push(x);
-        ys.push(y);
-      }
-    }
-
-    if (xs.length < 3) {
-      return {
-        fit: null,
-        model: () => NaN,
-        xs,
-        ys,
-        error: xs.length ? 'At least three points are needed to fit anything.' : null,
-        latex: '',
-      };
-    }
-
-    try {
-      if (cfg.model === 'linear') {
-        const fit = linearFit(xs, ys);
-        return {
-          fit,
-          model: (x: number, p: readonly number[]) => p[0] + p[1] * x,
-          xs,
-          ys,
-          error: null,
-          latex: `y = ${fmt(fit.slope, 5)}x ${fit.intercept >= 0 ? '+' : '-'} ${fmt(Math.abs(fit.intercept), 5)}`,
-        };
-      }
-      if (cfg.model === 'polynomial') {
-        const degree = Math.max(1, Math.min(Math.round(cfg.degree), 10));
-        const fit = polynomialFit(xs, ys, degree);
-        return {
-          fit,
-          // The polynomial's parameters live in a centred and scaled basis, so
-          // the covariance-based confidence band has to use the same mapping.
-          // The centring is computed once, outside the closure: it is a
-          // property of the data, and recomputing it per evaluation made every
-          // confidence-band point an O(n) operation.
-          model: ((): ((x: number, p: readonly number[]) => number) => {
-            const { min: xMin, max: xMax } = extentOf(xs);
-            const mid = (xMin + xMax) / 2;
-            const half = (xMax - xMin) / 2 || 1;
-            return (x: number, p: readonly number[]) => {
-              const t = (x - mid) / half;
-              let acc = 0;
-              for (let k = p.length - 1; k >= 0; k--) acc = acc * t + p[k];
-              return acc;
-            };
-          })(),
-          xs,
-          ys,
-          error: null,
-          latex: `y = \\sum_{k=0}^{${degree}} c_k\\,u^k, \\quad u = \\frac{x - \\bar{x}}{\\Delta x/2}`,
-        };
-      }
-
-      const spec = NONLINEAR_MODELS.find((m) => m.id === cfg.nonlinearId) ?? NONLINEAR_MODELS[0];
-      const fit = levenbergMarquardt(xs, ys, spec.f, spec.initial(xs, ys), spec.paramNames);
-      return { fit, model: spec.f, xs, ys, error: null, latex: spec.latex };
-    } catch (err) {
-      return { fit: null, model: () => NaN, xs, ys, error: String(err), latex: '' };
-    }
-  }, [cfg.rows, cfg.xColumn, cfg.yColumn, cfg.model, cfg.degree, cfg.nonlinearId]);
+/** The other columns on the plot, each fitted on its own. */
+function useMore(cfg: FittingConfig): { column: number; name: string; colour: string; result: FitResult }[] {
+  return useMemo(
+    () =>
+      cfg.moreY
+        .filter((column) => column !== cfg.yColumn && column !== cfg.xColumn && column < cfg.columns.length)
+        .map((column, i) => ({
+          column,
+          name: typeset(cfg.columns[column]),
+          colour: moreColour(i),
+          result: fitColumn(cfg, column),
+        })),
+    [cfg],
+  );
 }
 
 /* ------------------------------------------------------------------ panel */
@@ -132,7 +80,16 @@ export function FittingPanel({ tab }: { tab: TabState }) {
   const pushToast = useStore((s) => s.pushToast);
   const cfg = tab.fitting;
   const result = useFit(cfg);
+  const more = useMore(cfg);
+  const extremes = useMemo(() => extremesOf(cfg, result), [cfg, result]);
   const [pasted, setPasted] = useState('');
+
+  /** Columns with a number in them somewhere; the rest are only words. */
+  const measured = useMemo(
+    () => cfg.columns.map((_, c) => c).filter((c) => cfg.rows.some((row) => typeof row[c] === 'number')),
+    [cfg.columns, cfg.rows],
+  );
+  const spare = measured.filter((c) => c !== cfg.xColumn && c !== cfg.yColumn);
 
   const loadTable = (text: string, name: string) => {
     const table = parseDelimited(text);
@@ -149,6 +106,10 @@ export function FittingPanel({ tab }: { tab: TabState }) {
       rows: table.rows,
       xColumn: table.numericColumns[0],
       yColumn: table.numericColumns[1],
+      // These named columns of the table that has just gone.
+      moreY: [],
+      xErrorColumn: -1,
+      yErrorColumn: -1,
       sourceName: name,
     });
     pushToast({ kind: 'success', message: `Loaded ${table.rows.length} rows from ${name}` });
@@ -206,6 +167,29 @@ export function FittingPanel({ tab }: { tab: TabState }) {
               {cfg.rows.length === 1 ? '' : 's'}
               {cfg.sourceName && ` · ${cfg.sourceName}`}
             </p>
+            {spare.length > 0 && (
+              <div>
+                <span className="field-label">Also plot</span>
+                {spare.map((c) => (
+                  <Toggle
+                    key={c}
+                    label={typeset(cfg.columns[c])}
+                    checked={cfg.moreY.includes(c)}
+                    onChange={(on) => setFitting({ moreY: on ? [...cfg.moreY, c] : cfg.moreY.filter((m) => m !== c) })}
+                  />
+                ))}
+              </div>
+            )}
+            <Field label="Plotted as">
+              <Select
+                value={cfg.pointShape}
+                onChange={(pointShape) => setFitting({ pointShape })}
+                options={[
+                  { value: 'circle', label: 'Dots' },
+                  { value: 'cross', label: 'Crosses' },
+                ]}
+              />
+            </Field>
           </>
         )}
 
@@ -217,6 +201,32 @@ export function FittingPanel({ tab }: { tab: TabState }) {
             <Stat label="p (r = 0)" value={fmtP(corr.pValue)} />
           </StatList>
         )}
+      </Collapsible>
+
+      <Collapsible title="Error bars" defaultOpen={false}>
+        <ErrorChoice
+          axis="y"
+          cfg={cfg}
+          columns={spare}
+          column={cfg.yErrorColumn}
+          fixed={cfg.yErrorFixed}
+          onChange={(yErrorColumn, yErrorFixed) => setFitting({ yErrorColumn, yErrorFixed })}
+        />
+        <ErrorChoice
+          axis="x"
+          cfg={cfg}
+          columns={spare}
+          column={cfg.xErrorColumn}
+          fixed={cfg.xErrorFixed}
+          onChange={(xErrorColumn, xErrorFixed) => setFitting({ xErrorColumn, xErrorFixed })}
+        />
+        <Toggle
+          label="Steepest and shallowest lines"
+          hint="The two worst straight lines that still pass through every error bar. Half the difference between their gradients is the uncertainty in the gradient."
+          checked={cfg.showExtremes}
+          onChange={(showExtremes) => setFitting({ showExtremes })}
+        />
+        {cfg.showExtremes && <GradientUncertainty tab={tab} result={result} extremes={extremes} />}
       </Collapsible>
 
       <Collapsible title="Model">
@@ -268,6 +278,7 @@ export function FittingPanel({ tab }: { tab: TabState }) {
           </div>
         )}
 
+        <Toggle label="Draw the fit" checked={cfg.showFit} onChange={(showFit) => setFitting({ showFit })} />
         <Toggle label="Residual panel" checked={cfg.showResiduals} onChange={(showResiduals) => setFitting({ showResiduals })} />
         <Toggle
           label="Confidence band"
@@ -328,8 +339,114 @@ export function FittingPanel({ tab }: { tab: TabState }) {
             </Callout>
           </>
         )}
+        {more.map(({ column, name, colour, result: other }) => (
+          <div key={column} className="border-t border-edge pt-2">
+            <p className="mb-1 flex items-center gap-1.5 text-2xs text-ink-dim">
+              <span className="h-2 w-2 rounded-full" style={{ background: colour }} />
+              {name}
+            </p>
+            {other.fit ? (
+              <StatList>
+                {cfg.model !== 'polynomial' &&
+                  other.fit.params.map((p, i) => (
+                    <Stat key={other.fit!.paramNames[i]} label={other.fit!.paramNames[i]} value={fmt(p, 6)} />
+                  ))}
+                <Stat label="R²" value={fmt(other.fit.r2, 6)} />
+              </StatList>
+            ) : (
+              <p className="text-2xs text-ink-faint">{other.error}</p>
+            )}
+          </div>
+        ))}
       </Collapsible>
+
+      <AxesPanel tab={tab} names={[cfg.columns[cfg.xColumn] ?? 'x', cfg.columns[cfg.yColumn] ?? 'y']} />
     </>
+  );
+}
+
+/** Where one axis's error bars come from: a column, or one size for them all. */
+function ErrorChoice({
+  axis,
+  cfg,
+  columns,
+  column,
+  fixed,
+  onChange,
+}: {
+  axis: 'x' | 'y';
+  cfg: FittingConfig;
+  columns: number[];
+  column: number;
+  fixed: number;
+  onChange: (column: number, fixed: number) => void;
+}) {
+  return (
+    <Row>
+      <div className="flex-1">
+        <span className="field-label">± {axis} from</span>
+        <Select
+          value={String(column)}
+          onChange={(v) => onChange(Number(v), fixed)}
+          options={[
+            { value: '-1', label: 'One size for all' },
+            ...columns.map((c) => ({ value: String(c), label: cfg.columns[c] })),
+          ]}
+        />
+      </div>
+      {column < 0 && (
+        <div className="flex-1">
+          <span className="field-label">Size (0 for none)</span>
+          <NumberField value={fixed} min={0} step={0.1} onChange={(v) => onChange(column, v)} />
+        </div>
+      )}
+    </Row>
+  );
+}
+
+/** The gradient with its uncertainty, worked out the way it is by hand. */
+function GradientUncertainty({
+  tab,
+  result,
+  extremes,
+}: {
+  tab: TabState;
+  result: FitResult;
+  extremes: ReturnType<typeof extremeLines>;
+}) {
+  const cfg = tab.fitting;
+  if (cfg.model !== 'linear') {
+    return <Callout>Only a straight line has a steepest and a shallowest. Choose the linear model to see them.</Callout>;
+  }
+  if (!result.fit) return null;
+  if (!result.ex.some((e) => e > 0) && !result.ey.some((e) => e > 0)) {
+    return <Callout>These need error bars. Give them a size above.</Callout>;
+  }
+  if (!extremes) {
+    return (
+      <Callout kind="warn">
+        No straight line passes through every error bar. Either the bars are too small, or the readings do not lie on a
+        straight line.
+      </Callout>
+    );
+  }
+  const best = result.fit.params[1];
+  const uncertainty = (extremes.greatest.slope - extremes.least.slope) / 2;
+  const x = quantity(tab.axes.xName || (cfg.columns[cfg.xColumn] ?? '')).unit;
+  const y = quantity(tab.axes.yName || (cfg.columns[cfg.yColumn] ?? '')).unit;
+  const unit = x && y ? ` ${y} per ${x}` : '';
+  const [steepest, shallowest] =
+    Math.abs(extremes.greatest.slope) >= Math.abs(extremes.least.slope)
+      ? [extremes.greatest, extremes.least]
+      : [extremes.least, extremes.greatest];
+  return (
+    <StatList>
+      <Stat label="Best gradient" value={`${fmt(best, 4)}${unit}`} />
+      <Stat label="Steepest" value={fmt(steepest.slope, 4)} />
+      <Stat label="Shallowest" value={fmt(shallowest.slope, 4)} />
+      <Stat label="Uncertainty" value={`± ${fmt(uncertainty, 2)}`} emphasis />
+      {best !== 0 && <Stat label="As a percentage" value={`± ${fmt((100 * uncertainty) / Math.abs(best), 2)}%`} />}
+    </StatList>
   );
 }
 
@@ -339,22 +456,63 @@ export function FittingSurface({ tab }: { tab: TabState }) {
   const plotRef = usePlot2DRef();
   const cfg = tab.fitting;
   const result = useFit(cfg);
+  const more = useMore(cfg);
+  const extremes = useMemo(() => extremesOf(cfg, result), [cfg, result]);
 
   const bounds = useMemo(() => {
     if (!result.xs.length) return { xMin: -1, xMax: 1, yMin: -1, yMax: 1 };
-    const { min: xMin, max: xMax } = extentOf(result.xs);
-    const { min: yMin, max: yMax } = extentOf(result.ys);
+    // Every set of readings, out to the ends of its error bars.
+    const sets = [result, ...more.map((m) => m.result)];
+    const { min: xMin, max: xMax } = extentOf(sets.flatMap((r) => r.xs.flatMap((x, i) => [x - r.ex[i], x + r.ex[i]])));
+    const { min: yMin, max: yMax } = extentOf(sets.flatMap((r) => r.ys.flatMap((y, i) => [y - r.ey[i], y + r.ey[i]])));
     const padX = (xMax - xMin) * 0.08 + 1e-9;
     const padY = (yMax - yMin) * 0.12 + 1e-9;
     return { xMin: xMin - padX, xMax: xMax + padX, yMin: yMin - padY, yMax: yMax + padY };
-  }, [result.xs, result.ys]);
+  }, [result, more]);
 
   const scene = useMemo<PlotScene>(() => {
     const layers: Layer[] = [];
+    const n = 300;
+    const gridX = Array.from({ length: n }, (_, i) => bounds.xMin + ((bounds.xMax - bounds.xMin) * i) / (n - 1));
+    // With several sets on the plot, a line belongs to the readings of its colour.
+    const fitColour = more.length ? POINTS : FIT;
+    const drawPoints = (r: FitResult, colour: string) => {
+      if (r.ex.some((e) => e > 0) || r.ey.some((e) => e > 0)) {
+        layers.push({ type: 'errorbars', xs: r.xs, ys: r.ys, ex: r.ex, ey: r.ey, colour: withAlpha(colour, 0.75) });
+      }
+      layers.push({
+        type: 'points',
+        xs: r.xs,
+        ys: r.ys,
+        colour,
+        radius: cfg.pointSize,
+        shape: cfg.pointShape,
+        alpha: 0.9,
+      });
+    };
 
-    if (result.fit) {
-      const n = 300;
-      const gridX = Array.from({ length: n }, (_, i) => bounds.xMin + ((bounds.xMax - bounds.xMin) * i) / (n - 1));
+    for (const m of more) {
+      if (cfg.showFit && m.result.fit) {
+        const { fit, model } = m.result;
+        layers.push({ type: 'polyline', xs: gridX, ys: gridX.map((x) => model(x, fit.params)), colour: m.colour, width: 1.8 });
+      }
+      drawPoints(m.result, m.colour);
+    }
+
+    if (extremes) {
+      for (const { slope, intercept } of [extremes.greatest, extremes.least]) {
+        layers.push({
+          type: 'polyline',
+          xs: [bounds.xMin, bounds.xMax],
+          ys: [bounds.xMin, bounds.xMax].map((x) => intercept + slope * x),
+          colour: EXTREME,
+          width: 1.6,
+          style: 'dashed',
+        });
+      }
+    }
+
+    if (result.fit && cfg.showFit) {
 
       if (cfg.showBand) {
         const band = confidenceBand(result.fit, result.model, gridX, cfg.confidence);
@@ -373,20 +531,24 @@ export function FittingSurface({ tab }: { tab: TabState }) {
         type: 'polyline',
         xs: gridX,
         ys: gridX.map((x) => result.model(x, result.fit!.params)),
-        colour: FIT,
+        colour: fitColour,
         width: 2.4,
       });
     }
+    drawPoints(result, POINTS);
 
-    layers.push({
-      type: 'points',
-      xs: result.xs,
-      ys: result.ys,
-      colour: POINTS,
-      radius: cfg.pointSize,
-      shape: 'circle',
-      alpha: 0.9,
-    });
+    const legend: PlotScene['legend'] = more.length
+      ? [
+          { label: typeset(cfg.columns[cfg.yColumn] ?? 'y'), colour: POINTS, dot: true },
+          ...more.map((m) => ({ label: m.name, colour: m.colour, dot: true })),
+        ]
+      : result.fit
+        ? [
+            { label: `data (n = ${result.xs.length})`, colour: POINTS, dot: true },
+            ...(cfg.showFit ? [{ label: `fit · R² = ${fmt(result.fit.r2, 5)}`, colour: FIT }] : []),
+          ]
+        : [];
+    if (extremes) legend.push({ label: 'steepest and shallowest', colour: EXTREME, dashed: true });
 
     return {
       viewport: bounds,
@@ -394,20 +556,16 @@ export function FittingSurface({ tab }: { tab: TabState }) {
       showGrid: tab.showGrid,
       showMinorGrid: false,
       showAxes: false,
-      xLabel: cfg.columns[cfg.xColumn] ?? 'x',
-      yLabel: cfg.columns[cfg.yColumn] ?? 'y',
-      legend: result.fit
-        ? [
-            { label: `data (n = ${result.xs.length})`, colour: POINTS },
-            { label: `fit · R² = ${fmt(result.fit.r2, 5)}`, colour: FIT },
-          ]
-        : undefined,
+      xLabel: typeset(cfg.columns[cfg.xColumn] ?? 'x'),
+      yLabel: typeset(cfg.columns[cfg.yColumn] ?? 'y'),
+      legend: legend.length ? legend : undefined,
       caption: result.xs.length ? undefined : 'Import or paste some data to begin',
+      ...axesOf(tab.axes),
     };
-  }, [result, bounds, cfg, tab.showGrid]);
+  }, [result, more, extremes, bounds, cfg, tab.showGrid, tab.axes]);
 
   const residualScene = useMemo<PlotScene | null>(() => {
-    if (!cfg.showResiduals || !result.fit) return null;
+    if (!cfg.showResiduals || !cfg.showFit || !result.fit) return null;
     const residuals = result.fit.residuals;
     const spread = Math.max(maxAbs(residuals), 1e-9) * 1.25;
     const sd = Math.sqrt(result.fit.sse / result.fit.dof);
@@ -432,7 +590,7 @@ export function FittingSurface({ tab }: { tab: TabState }) {
       yLabel: 'residual',
       caption: 'Structure here means the model is missing something',
     };
-  }, [cfg.showResiduals, cfg.columns, cfg.xColumn, result, bounds]);
+  }, [cfg.showResiduals, cfg.showFit, cfg.columns, cfg.xColumn, result, bounds]);
 
   return (
     <div className="flex h-full flex-col">
@@ -446,7 +604,9 @@ export function FittingSurface({ tab }: { tab: TabState }) {
           staticView
           showCrosshair={tab.showCrosshair}
           readout={(x, y) =>
-            result.fit ? `x ${fmt(x, 5)}   y ${fmt(y, 5)}\nfit ${fmt(result.model(x, result.fit.params), 5)}` : null
+            result.fit
+              ? `x ${fmt(x, 5)}   y ${fmt(y, 5)}${cfg.showFit ? `\nfit ${fmt(result.model(x, result.fit.params), 5)}` : ''}`
+              : null
           }
         />
       </div>

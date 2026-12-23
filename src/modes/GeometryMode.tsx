@@ -11,15 +11,18 @@ import {
   conicPoints,
   distance,
   evaluate,
+  isArrow,
   locus,
   nearest,
   pointAlong,
   polygonArea,
   polygonPerimeter,
   type GeoObject,
+  type Measure,
   type Pt,
   type Value,
 } from '../core/math/geometry';
+import { useSettingsShown } from '../components/shell/SettingsContext';
 import { Plot2D, type PlotPointerEvent } from '../components/plot/Plot2D';
 import { usePlot2DRef } from '../components/shell/PlotContext';
 import { SandboxLayout } from '../components/sandbox/SandboxLayout';
@@ -32,6 +35,7 @@ import {
   Collapsible,
   Field,
   IconButton,
+  NumberField,
   Panel,
   Row,
   SegmentedControl,
@@ -39,6 +43,7 @@ import {
   Slider,
   Stat,
   StatList,
+  TextField,
   Toggle,
   fmt,
 } from '../components/ui/controls';
@@ -46,6 +51,8 @@ import { IconTrash } from '../components/ui/Icons';
 import type { Layer, PlotScene } from '../plot/scene';
 import { withAlpha } from '../plot/scene';
 import { toCsv } from '../core/serialize';
+import { arrow, words } from './drawing';
+import { threeFigures } from './circuitUnits';
 
 /* Geometry and constructions.
  *
@@ -56,11 +63,13 @@ import { toCsv } from '../core/serialize';
  * follows, because none of them were ever stored — they are rules, evaluated
  * afresh from wherever the free points now are.
  *
- * Three groups of tools over one figure:
+ * Four groups of tools over one figure:
  *
  *   Construct — compass and straightedge. Every classical construction is here,
  *     and none of them is a special case in the code: an equilateral triangle
  *     is two circles and an intersection, exactly as in Elements I.1.
+ *   Measure — arrows and journeys, and the lengths, angles and bearings of
+ *     whatever is there, written on the figure in the units it stands for.
  *   Conics — a focus, a directrix and an eccentricity. The curve is sampled
  *     straight from |PF| = e·d, so the ellipse's string property and the
  *     hyperbola's difference property are *results*, printed beside it.
@@ -70,12 +79,13 @@ import { toCsv } from '../core/serialize';
 
 const VIEWS = [
   { value: 'construct' as const, label: 'Construct', title: 'Compass, straightedge and the classical constructions.' },
+  { value: 'measure' as const, label: 'Measure', title: 'Arrows, journeys, lengths, angles and bearings.' },
   { value: 'conics' as const, label: 'Conics', title: 'Curves from a focus, a directrix and an eccentricity.' },
   { value: 'transform' as const, label: 'Transform', title: 'Reflect, rotate, translate and scale.' },
 ];
 
 /** What each slot of a tool will accept. */
-type Slot = 'point' | 'line' | 'circle' | 'path' | 'any';
+type Slot = 'point' | 'line' | 'circle' | 'path' | 'runner' | 'any';
 
 interface ToolSpec {
   id: GeoTool;
@@ -85,7 +95,11 @@ interface ToolSpec {
   slots: Slot[];
   /** What it builds. Absent for the pointer. */
   makes?: GeoObject['kind'];
-  group: 'construct' | 'conics' | 'transform';
+  group: TabState['geometry']['view'];
+  /** Goes on collecting points until the last one is clicked again; this many at least. */
+  many?: number;
+  /** For the two parts of an arrow. */
+  branch?: 0 | 1;
 }
 
 const TOOLS: ToolSpec[] = [
@@ -152,6 +166,17 @@ const TOOLS: ToolSpec[] = [
     makes: 'polygon',
     group: 'construct',
   },
+  { id: 'vector', label: 'Arrow', hint: 'From the first point to the second. Its length and direction are what it is.', slots: ['point', 'point'], makes: 'vector', group: 'measure' },
+  { id: 'resultant', label: 'Add arrows', hint: 'Two arrows: what they come to together, from the tail of the first.', slots: ['line', 'line'], makes: 'resultant', group: 'measure' },
+  { id: 'across', label: 'Part across', hint: 'The part of an arrow that goes across.', slots: ['line'], makes: 'part', branch: 0, group: 'measure' },
+  { id: 'up', label: 'Part up', hint: 'The part of an arrow that goes up.', slots: ['line'], makes: 'part', branch: 1, group: 'measure' },
+  { id: 'path', label: 'Journey', hint: 'Click from place to place, and click the last one again to finish.', slots: ['point'], many: 2, makes: 'path', group: 'measure' },
+  { id: 'trail', label: 'Part covered', hint: 'How much of a journey is behind a point that is on it.', slots: ['runner'], makes: 'trail', group: 'measure' },
+  { id: 'shape', label: 'Polygon', hint: 'Click the corners in order, and click the last one again to finish.', slots: ['point'], many: 3, makes: 'polygon', group: 'measure' },
+  { id: 'length', label: 'Length', hint: 'Of a line or an arrow, along a journey, or round a shape.', slots: ['any'], makes: 'length', group: 'measure' },
+  { id: 'angle', label: 'Angle', hint: 'Three points: one arm, the corner, the other arm.', slots: ['point', 'point', 'point'], makes: 'angle', group: 'measure' },
+  { id: 'bearing', label: 'Bearing', hint: 'Two points: from the first to the second, clockwise from north.', slots: ['point', 'point'], makes: 'bearing', group: 'measure' },
+  { id: 'area', label: 'Area', hint: 'Of a polygon or a circle.', slots: ['any'], makes: 'area', group: 'measure' },
   {
     id: 'conic',
     label: 'Conic',
@@ -186,16 +211,61 @@ function fits(slot: Slot, v: Value | undefined): boolean {
   if (slot === 'point') return v.kind === 'point';
   if (slot === 'line') return v.kind === 'line';
   if (slot === 'circle') return v.kind === 'circle';
-  return v.kind === 'line' || v.kind === 'circle' || v.kind === 'conic';
+  if (slot === 'runner') return v.kind === 'point';
+  return v.kind === 'line' || v.kind === 'circle' || v.kind === 'conic' || v.kind === 'path';
+}
+
+/** The figure as it is at this moment: the point the clock carries is where the clock has it. */
+function objectsAt(tab: TabState): GeoObject[] {
+  const { objects, runner } = tab.geometry;
+  if (!runner) return objects;
+  const share = Math.max(0, Math.min(1, tab.timeline.t / (tab.timeline.tMax || 1)));
+  return objects.map((o) => (o.id === runner ? { ...o, value: share } : o));
+}
+
+// ------------------------------------------------------------ measurements
+
+/** A measurement as it is written, in what the figure stands for. */
+export function writeMeasure(m: Measure, cfg: { squareIs: number; unit: string }): string {
+  if (m.what === 'angle') return `${Number(m.value.toFixed(1))}°`;
+  // Always three figures, which is how it is told apart from any other angle.
+  if (m.what === 'bearing') return `${String(Math.round(m.value) % 360).padStart(3, '0')}°`;
+  const size = m.value * (m.what === 'area' ? cfg.squareIs ** 2 : cfg.squareIs);
+  return `${threeFigures(size)}${cfg.unit ? ` ${cfg.unit}${m.what === 'area' ? '²' : ''}` : ''}`;
+}
+
+function measureLayers(m: Measure, o: GeoObject, colour: string, cfg: TabState['geometry'], wide: number): Layer[] {
+  const said = `${o.label ? `${o.label} = ` : ''}${writeMeasure(m, cfg)}`;
+  const label = (x: number, y: number): Layer => ({ ...words(x, y, said, colour, 13.5, true), background: 'rgba(17,20,27,0.72)' }) as Layer;
+  if (!m.arc) return [label(m.at.x + (m.aside?.x ?? 0) * wide * 0.036, m.at.y + (m.aside?.y ?? 0) * wide * 0.036)];
+  const { c, from, sweep } = m.arc;
+  const out: Layer[] = [];
+  const r = wide * (m.what === 'bearing' ? 0.052 : 0.048);
+  const at = (a: number, k: number): Pt => ({ x: c.x + k * Math.cos(a), y: c.y + k * Math.sin(a) });
+  const curve = (points: Pt[], style?: 'dashed'): Layer => ({ type: 'polyline', xs: points.map((p) => p.x), ys: points.map((p) => p.y), colour, width: 1.8, style });
+  if (m.what === 'bearing') {
+    const north = { x: c.x, y: c.y + wide * 0.14 };
+    out.push({ ...curve([c, north], 'dashed'), colour: HINT } as Layer, words(north.x, north.y + wide * 0.018, 'N', '#e2e8f0', 12.5, true));
+  }
+  // A right angle is marked with a square, as it is on paper.
+  if (m.what === 'angle' && Math.abs(m.value - 90) < 0.05) {
+    const k = r * 0.62;
+    out.push(curve([at(from, k), at(from + sweep / 2, k * Math.SQRT2), at(from + sweep, k)]));
+  } else out.push(curve(Array.from({ length: 49 }, (_, i) => at(from + (i / 48) * sweep, r))));
+  const middle = at(from + sweep / 2, r * (Math.abs(sweep) < 0.6 ? 2.5 : 1.75));
+  out.push(label(middle.x, middle.y));
+  return out;
 }
 
 // ------------------------------------------------------------------- scene
 
 function buildScene(tab: TabState): PlotScene {
   const cfg = tab.geometry;
-  const { values } = evaluate({ objects: cfg.objects });
+  const objects = objectsAt(tab);
+  const { values } = evaluate({ objects });
   const layers: Layer[] = [];
   const view = tab.viewport;
+  const wide = view.xMax - view.xMin;
   const selected = new Set(cfg.selection);
 
   // The locus first, so it sits behind the figure that generated it.
@@ -214,9 +284,9 @@ function buildScene(tab: TabState): PlotScene {
   /* Curves before points, so a point is never hidden under the circle that
    * defines it — and within the curves, filled polygons first so their tint
    * does not wash out the lines drawn over them. */
-  const order: Value['kind'][] = ['polygon', 'conic', 'circle', 'line', 'point'];
+  const order: Value['kind'][] = ['polygon', 'conic', 'circle', 'path', 'line', 'point', 'measure'];
   for (const wanted of order) {
-    for (const object of cfg.objects) {
+    for (const object of objects) {
       if (!object.visible) continue;
       const value = values.get(object.id);
       if (!value || value.kind !== wanted) continue;
@@ -253,15 +323,38 @@ function buildScene(tab: TabState): PlotScene {
           // than stopping at the two points that happened to define it.
           const ends = clipToBox(value, view);
           if (!ends) break;
+          const [from, to] = ends;
+          if (isArrow(object, objects)) {
+            const part = object.kind === 'part' || object.dashed;
+            if (part) {
+              // A broken shaft, and the head on the end of it.
+              layers.push({ type: 'polyline', xs: [from.x, to.x], ys: [from.y, to.y], colour, width: 2, style: 'dashed' });
+              const short = 0.02;
+              layers.push(arrow(to.x - (to.x - from.x) * short, to.y - (to.y - from.y) * short, (to.x - from.x) * short, (to.y - from.y) * short, colour, 2, 10));
+            } else layers.push(arrow(from.x, from.y, to.x - from.x, to.y - from.y, colour, isSelected ? 4 : 3.2, 11));
+            if (cfg.showLabels && object.label) {
+              const l = distance(from, to) || 1;
+              const off = wide * 0.028;
+              layers.push({ ...words((from.x + to.x) / 2 + ((to.y - from.y) / l) * off, (from.y + to.y) / 2 - ((to.x - from.x) / l) * off, object.label, colour, 15, true), background: 'rgba(17,20,27,0.6)' } as Layer);
+            }
+            break;
+          }
           layers.push({
             type: 'polyline',
-            xs: Float64Array.from([ends[0].x, ends[1].x]),
-            ys: Float64Array.from([ends[0].y, ends[1].y]),
+            xs: Float64Array.from([from.x, to.x]),
+            ys: Float64Array.from([from.y, to.y]),
             colour,
             width,
+            style: object.dashed ? 'dashed' : undefined,
           });
           break;
         }
+        case 'path':
+          layers.push({ type: 'polyline', xs: value.points.map((p) => p.x), ys: value.points.map((p) => p.y), colour, width: object.kind === 'trail' ? 4 : 2, style: object.dashed ? 'dashed' : undefined, alpha: object.kind === 'trail' ? 1 : 0.75 });
+          break;
+        case 'measure':
+          layers.push(...measureLayers(value, object, colour, cfg, wide));
+          break;
         case 'conic': {
           const reach = Math.max(view.xMax - view.xMin, view.yMax - view.yMin) * 3;
           for (const branch of conicPoints(value.focus, value.foot, value.e, reach, 720)) {
@@ -312,11 +405,14 @@ function buildScene(tab: TabState): PlotScene {
     showGrid: tab.showGrid,
     showMinorGrid: tab.showMinorGrid,
     showAxes: tab.showAxes,
-    xLabel: 'x',
-    yLabel: 'y',
-    caption: toolCaption(cfg.tool, cfg.selection.length, values, cfg.objects),
+    // On a scale drawing it is the squares that count, so there is one for every unit.
+    ...(cfg.view === 'measure' && wide <= 45 ? { ticksX: wholes(view.xMin, view.xMax), ticksY: wholes(view.yMin, view.yMax) } : {}),
+    ...(tab.showAxes ? { xLabel: 'x', yLabel: 'y' } : { formatX: () => '', formatY: () => '' }),
+    caption: toolCaption(cfg.tool, cfg.selection.length),
   };
 }
+
+const wholes = (from: number, to: number): number[] => Array.from({ length: Math.max(0, Math.floor(to) - Math.ceil(from) + 1) }, (_, i) => Math.ceil(from) + i);
 
 /** The focus, directrix foot, second focus, axes and asymptotes of a conic. */
 function conicDetail(
@@ -382,27 +478,22 @@ function conicDetail(
 }
 
 /** What the armed tool is waiting for, in words. */
-function toolCaption(
-  tool: GeoTool,
-  picked: number,
-  values: Map<string, Value>,
-  objects: GeoObject[],
-): string {
+function toolCaption(tool: GeoTool, picked: number): string {
   const spec = TOOL_BY_ID.get(tool);
   if (!spec || !spec.slots.length) {
     if (tool === 'point') return 'Click anywhere to place a point.';
     return '';
   }
+  if (spec.many) return picked < spec.many ? `${spec.label}: click the first few places in order.` : `${spec.label}: click the next, or the last one again to finish.`;
   if (picked >= spec.slots.length) return '';
   const names: Record<Slot, string> = {
     point: 'a point',
     line: 'a line',
     circle: 'a circle',
-    path: 'a line, circle or conic',
+    path: 'a line, circle, journey or conic',
+    runner: 'a point that is on a journey',
     any: 'any object',
   };
-  void values;
-  void objects;
   return `${spec.label}: click ${names[spec.slots[picked]]} (${picked + 1} of ${spec.slots.length}).`;
 }
 
@@ -538,6 +629,40 @@ export function GeometryPanel({ tab }: { tab: TabState }) {
         </Panel>
       )}
 
+      {cfg.view === 'measure' && (
+        <Panel title="Scale">
+          <Row>
+            <div className="flex-1">
+              <Field label="One square is">
+                <NumberField value={cfg.squareIs} step={1} onChange={(squareIs) => squareIs > 0 && setGeometry({ squareIs })} />
+              </Field>
+            </div>
+            <div className="flex-1">
+              <Field label="Unit">
+                <TextField value={cfg.unit} onChange={(unit) => setGeometry({ unit })} />
+              </Field>
+            </div>
+          </Row>
+          <Field label="Points land on">
+            <Select
+              value={String(cfg.snap)}
+              onChange={(snap) => setGeometry({ snap: Number(snap) })}
+              options={[
+                { value: '0', label: 'Anywhere' },
+                { value: '1', label: 'Whole squares' },
+                { value: '0.5', label: 'Half squares' },
+                ...([0, 0.5, 1].includes(cfg.snap) ? [] : [{ value: String(cfg.snap), label: `Every ${cfg.snap}` }]),
+              ]}
+            />
+          </Field>
+          {driverOptions.length > 0 && (
+            <Field label="Carried by the clock" hint="Press play and it goes from one end of its path to the other.">
+              <Select value={cfg.runner ?? ''} onChange={(runner) => setGeometry({ runner: runner || null })} options={[{ value: '', label: 'Nothing' }, ...driverOptions]} />
+            </Field>
+          )}
+        </Panel>
+      )}
+
       <Panel title="Locus">
         <Toggle
           label="Trace a path"
@@ -575,6 +700,7 @@ export function GeometryPanel({ tab }: { tab: TabState }) {
 
       <Panel title="Figure">
         <Toggle label="Labels" checked={cfg.showLabels} onChange={(showLabels) => setGeometry({ showLabels })} />
+        <Toggle label="Governing equations" checked={cfg.showEquations} onChange={(showEquations) => setGeometry({ showEquations })} />
         <div className="max-h-64 space-y-1 overflow-y-auto">
           {cfg.objects.map((o) => {
             const value = values.get(o.id);
@@ -672,9 +798,11 @@ export function GeometrySurface({ tab }: { tab: TabState }) {
   const setGeometry = useStore((s) => s.setGeometry);
   const commit = useStore((s) => s.commit);
   const plotRef = usePlot2DRef();
-  const dragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const settingsShown = useSettingsShown();
+  const dragRef = useRef<{ id: string; dx: number; dy: number; /** Free points that move together, and where they were. */ all?: { id: string; x: number; y: number }[] } | null>(null);
 
-  const values = useMemo(() => evaluate({ objects: cfg.objects }).values, [cfg.objects]);
+  const values = useMemo(() => evaluate({ objects: objectsAt(tab) }).values, [tab]);
+  const land = (v: number) => (cfg.snap > 0 ? Math.round(v / cfg.snap) * cfg.snap : v);
   const scene = useMemo(() => buildScene(tab), [tab]);
 
   /* A construction is a picture of a space: a circle has to be round and a
@@ -703,30 +831,38 @@ export function GeometrySurface({ tab }: { tab: TabState }) {
           dragRef.current = { id: object.id, dx: 0, dy: 0 };
           return true;
         }
+        // An arrow, a side or a shape is moved whole, if all it hangs on is free.
+        const held = object?.parents.map((id) => cfg.objects.find((o) => o.id === id)) ?? [];
+        if (object && held.length > 1 && held.every((o) => o?.kind === 'point')) {
+          commit();
+          dragRef.current = { id: object.id, dx: e.x, dy: e.y, all: held.map((o) => ({ id: o!.id, x: o!.x ?? 0, y: o!.y ?? 0 })) };
+          return true;
+        }
         return;
       }
 
       if (spec.id === 'point') {
         commit();
-        setGeometry({ objects: [...cfg.objects, freePoint(cfg.objects, e.x, e.y)] });
+        setGeometry({ objects: [...cfg.objects, freePoint(cfg.objects, land(e.x), land(e.y))] });
         return true;
       }
 
       /* Every other tool collects parents. Clicking empty space where a point
        * is wanted creates one there, which is what makes the tools feel like
        * drawing rather than like filling in a form. */
-      const slot = spec.slots[cfg.selection.length];
+      const slot = spec.slots[spec.many ? 0 : cfg.selection.length];
       let pickedId = hit && fits(slot, values.get(hit)) ? hit : null;
       let objects = cfg.objects;
       if (!pickedId && (slot === 'point' || slot === 'any')) {
-        const created = freePoint(objects, e.x, e.y);
+        const created = freePoint(objects, land(e.x), land(e.y));
         objects = [...objects, created];
         pickedId = created.id;
       }
       if (!pickedId) return true;
 
-      const selection = [...cfg.selection, pickedId];
-      if (selection.length < spec.slots.length) {
+      const again = spec.many && cfg.selection[cfg.selection.length - 1] === pickedId;
+      const selection = again ? cfg.selection : [...cfg.selection, pickedId];
+      if (spec.many ? !again || selection.length < spec.many : selection.length < spec.slots.length) {
         commit();
         setGeometry({ objects, selection });
         return true;
@@ -739,6 +875,7 @@ export function GeometrySurface({ tab }: { tab: TabState }) {
       });
       return true;
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [cfg, values, pickRadius, setGeometry, commit],
   );
 
@@ -749,10 +886,16 @@ export function GeometrySurface({ tab }: { tab: TabState }) {
       const object = cfg.objects.find((o) => o.id === drag.id);
       if (!object) return;
 
+      if (drag.all) {
+        const [dx, dy] = [land(e.x - drag.dx), land(e.y - drag.dy)];
+        const from = new Map(drag.all.map((p) => [p.id, p]));
+        setGeometry({ objects: cfg.objects.map((o) => (from.has(o.id) ? { ...o, x: from.get(o.id)!.x + dx, y: from.get(o.id)!.y + dy } : o)) });
+        return;
+      }
       if (object.kind === 'point') {
         setGeometry({
           objects: cfg.objects.map((o) =>
-            o.id === drag.id ? { ...o, x: e.x + drag.dx, y: e.y + drag.dy } : o,
+            o.id === drag.id ? { ...o, x: land(e.x + drag.dx), y: land(e.y + drag.dy) } : o,
           ),
         });
         return;
@@ -777,7 +920,8 @@ export function GeometrySurface({ tab }: { tab: TabState }) {
       }
       setGeometry({ objects: cfg.objects.map((o) => (o.id === drag.id ? { ...o, value: best } : o)) });
     },
-    [cfg.objects, values, setGeometry],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cfg.objects, cfg.snap, values, setGeometry],
   );
 
   const onPointerUp = useCallback(() => {
@@ -801,10 +945,12 @@ export function GeometrySurface({ tab }: { tab: TabState }) {
         </div>
       }
       instruments={
-        <>
-          <GeometryReadout tab={tab} />
-          <AnalyticCard result={analyseGeometry(tab)} />
-        </>
+        settingsShown || cfg.showEquations || cfg.objects.some((o) => MEASURES.has(o.kind)) ? (
+          <>
+            <GeometryReadout tab={tab} />
+            {cfg.showEquations && <AnalyticCard result={analyseGeometry(tab)} />}
+          </>
+        ) : null
       }
     />
   );
@@ -834,6 +980,24 @@ function freePoint(objects: GeoObject[], x: number, y: number): GeoObject {
   };
 }
 
+const MEASURES = new Set<GeoObject['kind']>(['length', 'angle', 'bearing', 'area']);
+
+/** What a measurement is of, for the list beside the figure. */
+function nameOf(o: GeoObject, objects: GeoObject[]): string {
+  if (o.label) return o.label;
+  const named = o.parents.map((id) => objects.find((v) => v.id === id)).map((v) => v?.label ?? '');
+  const all = named.every(Boolean);
+  if (o.kind === 'bearing') return all ? `Bearing of ${named[1]} from ${named[0]}` : 'Bearing';
+  if (o.kind === 'angle') return all ? `Angle ${named.join('')}` : 'Angle';
+  const what = objects.find((v) => v.id === o.parents[0]);
+  if (o.kind === 'area') return named[0] ? `Area of ${named[0]}` : 'Area';
+  if (what?.kind === 'path' || what?.kind === 'trail') return named[0] || 'Distance';
+  if (what?.kind === 'polygon') return 'Perimeter';
+  if (named[0]) return named[0].length > 2 ? `${named[0][0].toUpperCase()}${named[0].slice(1)}` : named[0];
+  const ends = what?.parents.map((id) => objects.find((v) => v.id === id)?.label ?? '') ?? [];
+  return ends.length === 2 && ends.every(Boolean) ? (ends.some((e) => e.length > 1) ? ends.join(' to ') : `Length ${ends.join('')}`) : 'Length';
+}
+
 function makeObject(
   spec: ToolSpec,
   parents: string[],
@@ -850,6 +1014,11 @@ function makeObject(
     visible: true,
   };
   switch (spec.makes) {
+    case 'part':
+      return { ...base, branch: spec.branch };
+    case 'trail':
+      // Pointed at the point, it needs the journey that point is on as well.
+      return { ...base, parents: [objects.find((o) => o.id === parents[0])?.parents[0] ?? '', parents[0]] };
     case 'conic':
       return { ...base, value: cfg.eccentricity };
     case 'rotate':
@@ -874,7 +1043,9 @@ const nextPointLabel = (objects: GeoObject[]): string => {
 
 function GeometryReadout({ tab }: { tab: TabState }) {
   const cfg = tab.geometry;
-  const { values, problems } = useMemo(() => evaluate({ objects: cfg.objects }), [cfg.objects]);
+  const settingsShown = useSettingsShown();
+  const { values, problems } = useMemo(() => evaluate({ objects: objectsAt(tab) }), [tab]);
+  const measures = cfg.objects.map((o) => ({ o, v: values.get(o.id) })).filter((e): e is { o: GeoObject; v: Measure } => e.v?.kind === 'measure' && e.o.visible);
   const picked = cfg.selection.map((id) => values.get(id)).filter((v): v is Value => !!v);
   const points = picked.filter((v): v is Extract<Value, { kind: 'point' }> => v.kind === 'point');
 
@@ -890,8 +1061,11 @@ function GeometryReadout({ tab }: { tab: TabState }) {
     <>
       <div className="border-b border-edge px-3 py-2.5">
         <StatList>
-          <Stat label="Objects" value={String(cfg.objects.length)} />
-          <Stat label="Free points" value={String(cfg.objects.filter((o) => o.kind === 'point').length)} />
+          {settingsShown && <Stat label="Objects" value={String(cfg.objects.length)} />}
+          {settingsShown && <Stat label="Free points" value={String(cfg.objects.filter((o) => o.kind === 'point').length)} />}
+          {measures.map(({ o, v }) => (
+            <Stat key={o.id} label={nameOf(o, cfg.objects)} value={writeMeasure(v, cfg)} emphasis />
+          ))}
           {/* Two selected points have a distance; three have an angle. These
               are the measurements a figure is usually made to answer. */}
           {points.length === 2 && <Stat label="Distance" value={fmt(distance(points[0].p, points[1].p), 6)} emphasis />}
@@ -968,6 +1142,20 @@ function GeometryReadout({ tab }: { tab: TabState }) {
 
 function analyseGeometry(tab: TabState): AnalyticResult {
   const cfg = tab.geometry;
+  if (cfg.view === 'measure') {
+    return {
+      title: 'Arrows and directions',
+      equations: [
+        String.raw`\text{size} = \sqrt{x^2 + y^2}`,
+        String.raw`\text{resultant} = (x_1 + x_2,\ y_1 + y_2)`,
+        String.raw`\text{bearing: clockwise from north}`,
+      ],
+      quantities: [],
+      overlay: null,
+      caveat:
+        'Everything written on the figure is read off it afresh wherever you drag it, and turned into what one square stands for. Bearings are to the nearest degree and angles to a tenth, which is finer than any protractor.',
+    };
+  }
   if (cfg.view === 'conics') {
     return {
       title: 'Conics from focus and directrix',
@@ -1011,7 +1199,7 @@ function analyseGeometry(tab: TabState): AnalyticResult {
 
 // ------------------------------------------------------------------ recipes
 
-const RECIPES: { label: string; hint: string; build: () => { objects: GeoObject[]; view: 'construct' | 'conics' | 'transform' } }[] = [
+const RECIPES: { label: string; hint: string; build: () => { objects: GeoObject[]; view: TabState['geometry']['view'] } }[] = [
   {
     label: 'Equilateral triangle',
     hint: "Euclid's first proposition: two circles and their crossing. Drag A or B and it stays equilateral.",

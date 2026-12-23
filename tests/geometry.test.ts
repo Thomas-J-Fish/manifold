@@ -14,6 +14,7 @@ import {
   intersectCircles,
   intersectLineCircle,
   intersectLines,
+  isArrow,
   locus,
   nearest,
   polygonArea,
@@ -23,6 +24,8 @@ import {
   type GeoObject,
   type Pt,
 } from '../src/core/math/geometry';
+import { makeProject, makeTab } from '../src/core/defaults';
+import { deserialiseProject, serialiseProject } from '../src/core/serialize';
 
 /* Geometry is the one subject in this app where the answers were settled two
  * thousand years ago, so nothing here is checked against what the code
@@ -776,5 +779,60 @@ describe('drawing helpers', () => {
   it('knows collinear from not', () => {
     expect(collinear({ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 5, y: 5 })).toBe(true);
     expect(collinear({ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 5, y: 5.1 })).toBe(false);
+  });
+});
+
+describe('arrows, journeys and what is read off them', () => {
+  const p = (id: string, x: number, y: number): GeoObject => ({ id, kind: 'point', parents: [], x, y, label: id, colour: '#fff', visible: true });
+  const o = (id: string, kind: GeoObject['kind'], parents: string[], more: Partial<GeoObject> = {}): GeoObject => ({ id, kind, parents, label: '', colour: '#fff', visible: true, ...more });
+  const read = (objects: GeoObject[], id: string) => {
+    const v = evaluate({ objects }).values.get(id);
+    if (v?.kind !== 'measure') throw new Error(`${id} is ${v?.kind}: ${v?.kind === 'invalid' ? v.why : ''}`);
+    return v;
+  };
+  const cross = [p('O', 0, 0), p('A', 4, 0), p('B', 0, 3), o('a', 'vector', ['O', 'A']), o('b', 'vector', ['O', 'B'])];
+
+  it('adds arrows, wherever the second one is drawn', () => {
+    const objects = [...cross, p('C', 7, 7), p('D', 7, 10), o('c', 'vector', ['C', 'D']), o('r', 'resultant', ['a', 'b']), o('s', 'resultant', ['a', 'c']), o('R', 'length', ['r']), o('S', 'length', ['s'])];
+    expect(read(objects, 'R').value).toBeCloseTo(5, 12);
+    expect(read(objects, 'S').value).toBeCloseTo(5, 12);
+    const none = evaluate({ objects: [...cross, o('back', 'vector', ['A', 'O']), o('z', 'resultant', ['a', 'back'])] }).values.get('z');
+    expect(none?.kind === 'invalid' && /zero/.test(none.why)).toBe(true);
+  });
+
+  it('splits an arrow into two parts that add up to it', () => {
+    const objects = [p('O', 1, 1), p('T', 4, 5), o('v', 'vector', ['O', 'T']), o('x', 'part', ['v'], { branch: 0 }), o('y', 'part', ['v'], { branch: 1 }), o('r', 'resultant', ['x', 'y']), ...['x', 'y', 'r'].map((k) => o(`${k}!`, 'length', [k]))];
+    expect(['x!', 'y!', 'r!'].map((k) => read(objects, k).value)).toEqual([3, 4, 5]);
+  });
+
+  it('measures bearings clockwise from north, all the way round', () => {
+    for (const [x, y, bearing] of [[0, 1, 0], [1, 1, 45], [1, 0, 90], [0, -1, 180], [-1, 0, 270], [-1, 1, 315]]) {
+      expect(read([p('O', 0, 0), p('P', x, y), o('m', 'bearing', ['O', 'P'])], 'm').value).toBeCloseTo(bearing, 9);
+    }
+  });
+
+  it('measures the angle at the corner, never more than half a turn', () => {
+    expect(read([...cross, o('m', 'angle', ['A', 'O', 'B'])], 'm').value).toBeCloseTo(90, 9);
+    expect(read([p('A', -1, 0.001), p('O', 0, 0), p('B', -1, -0.001), o('m', 'angle', ['A', 'O', 'B'])], 'm').value).toBeLessThan(0.2);
+  });
+
+  it('adds up a journey, and the part of it that is done', () => {
+    const objects = [p('A', 0, 0), p('B', 4, 0), p('C', 4, 3), o('way', 'path', ['A', 'B', 'C']), o('me', 'pointOn', ['way'], { value: 5 / 7 }), o('done', 'trail', ['way', 'me']), o('all', 'length', ['way']), o('far', 'length', ['done'])];
+    expect(read(objects, 'all').value).toBeCloseTo(7, 12);
+    expect(read(objects, 'far').value).toBeCloseTo(5, 12);
+    const me = evaluate({ objects }).values.get('me');
+    expect(me?.kind === 'point' && me.p).toEqual({ x: 4, y: 1 });
+  });
+
+  it('knows an arrow from its image, and from a line', () => {
+    const all = [...cross, o('t', 'translate', ['a', 'O', 'B']), o('l', 'segment', ['O', 'A']), o('u', 'translate', ['l', 'O', 'B'])];
+    expect(all.filter((x) => isArrow(x, all)).map((x) => x.id)).toEqual(['a', 'b', 't']);
+  });
+
+  it('comes back from a file with its scale, its snapping and its runner', () => {
+    const tab = makeTab('geometry');
+    tab.geometry = { ...tab.geometry, view: 'measure', squareIs: 5, unit: 'km', snap: 0.5, objects: [p('A', 0, 0), p('B', 4, 0), o('way', 'path', ['A', 'B'], { dashed: true }), o('me', 'pointOn', ['way'], { value: 0 })], selection: [], runner: 'me', showEquations: false };
+    const back = deserialiseProject(serialiseProject({ ...makeProject(), tabs: [tab], activeTabId: tab.id })).project.tabs[0].geometry;
+    expect(back).toEqual(tab.geometry);
   });
 });

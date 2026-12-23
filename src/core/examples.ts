@@ -9,8 +9,11 @@
 
 import { makeExpression, makeParameter, makeTab, playbackSpeed, uid } from './defaults';
 import { defaultValues as circuitDefaults } from './physics/circuit';
-import type { CircuitElement, ElementKind } from './physics/circuit';
-import type { Body, Link, Measurement, Surface } from './physics/mechanics';
+import type { CircuitElement, ElementKind, ReadingKind } from './physics/circuit';
+import { FORCE_COLOURS } from './physics/forces';
+import type { Body, Link, Measurement, Push, PushShape, Surface } from './physics/mechanics';
+import { pieceValues, type Piece, type PieceKind } from './physics/magnets';
+import { opticValues, type Optic, type OpticKind } from './physics/optics';
 import type { GeoObject } from './math/geometry';
 import { SERIES_COLOURS, type TabMode, type TabState } from './types';
 
@@ -476,6 +479,128 @@ export const EXAMPLES: Example[] = [
     },
   },
   {
+    id: 'stopping-distance',
+    mode: 'graphing',
+    title: 'Stopping distance',
+    blurb:
+      'Thinking, braking and stopping distance against speed, with named axes and values that follow the sliders. Double the speed and the braking distance goes up four times.',
+    build: () => {
+      const tab = makeTab('graphing', 'Stopping distance');
+      const [thinking, braking] = ['r*x', 'x^2/(2*b)'];
+      const [, blue, green, amber] = SERIES_COLOURS;
+      const guide = { ...makeExpression('v', 'parametric', 0), colour: '#94a3b8', width: 1.4, style: 'dashed' as const };
+      const at = (rule: string, colour: string) => ({
+        ...makeExpression('v', 'label', 0),
+        source2: rule.replace(/x/g, 'v'),
+        label: '',
+        dot: true,
+        colour,
+      });
+      // The values are listed away from the curves, which at low speeds are
+      // too close together to label where they are.
+      const line = (y: number, label: string, colour: string) => ({
+        ...makeExpression('5', 'label', 0),
+        source2: String(y),
+        label,
+        colour,
+      });
+      const curve = (rule: string, label: string, colour: string, width = 2.2) => ({
+        ...makeExpression(rule, 'function', 0),
+        from: '0',
+        to: '40',
+        label,
+        colour,
+        width,
+      });
+      tab.expressions = [
+        curve(`${thinking} + ${braking}`, 'stopping distance', green, 3),
+        curve(braking, 'braking distance', amber),
+        curve(thinking, 'thinking distance', blue),
+        { ...guide, source2: 't*(r*v + v^2/(2*b))', tMin: 0, tMax: 1, inKey: false },
+        at(`${thinking} + ${braking}`, green),
+        at(braking, amber),
+        at(thinking, blue),
+        line(116, 'at {v} m/s', '#e2e8f0'),
+        line(109, 'thinking {r*v} m', blue),
+        line(102, 'braking {v^2/(2*b)} m', amber),
+        line(95, 'stopping {r*v + v^2/(2*b)} m', green),
+      ];
+      tab.parameters = [
+        { ...makeParameter('v', 20), meaning: 'speed (m/s)', min: 1, max: 40, step: 0.5 },
+        { ...makeParameter('r', 0.7), meaning: 'reaction time (s)', min: 0.2, max: 2, step: 0.05 },
+        { ...makeParameter('b', 6.5), meaning: 'braking deceleration (m/s^2)', min: 1, max: 9, step: 0.1 },
+      ];
+      tab.axes = { ...tab.axes, xName: 'speed (m/s)', yName: 'distance (m)', key: 'top-left' };
+      tab.viewport = { xMin: -2, xMax: 42, yMin: -8, yMax: 160 };
+      return tab;
+    },
+  },
+  {
+    id: 'geometric-series',
+    mode: 'graphing',
+    title: 'A series that settles',
+    blurb:
+      'The terms of a geometric sequence and their running total, closing in on a ÷ (1 − r). The nearer r is to 1, the longer it takes.',
+    build: () => {
+      const tab = makeTab('graphing', 'Geometric series');
+      tab.expressions = [
+        {
+          ...makeExpression('a*r^(n-1)', 'sequence', 1),
+          tMax: 20,
+          label: 'each term',
+        },
+        {
+          ...makeExpression('a*r^(n-1)', 'sequence', 2),
+          tMax: 20,
+          runningTotal: true,
+          joined: true,
+          width: 1.6,
+          label: 'total so far',
+        },
+        {
+          ...makeExpression('a/(1-r)', 'function', 3),
+          from: '0',
+          to: '21',
+          style: 'dashed',
+          label: 'a ÷ (1 − r) = {a/(1-r)}',
+        },
+      ];
+      tab.parameters = [
+        { ...makeParameter('a', 12), meaning: 'first term', min: 1, max: 20, step: 1 },
+        { ...makeParameter('r', 0.75), meaning: 'common ratio', min: -0.95, max: 0.95, step: 0.05 },
+      ];
+      tab.axes = { ...tab.axes, xName: 'n', yName: 'value' };
+      tab.viewport = { xMin: -0.5, xMax: 21, yMin: -4, yMax: 70 };
+      return tab;
+    },
+  },
+  {
+    id: 'gradient-uncertainty',
+    mode: 'fitting',
+    title: 'The uncertainty in a gradient',
+    blurb:
+      'A spring loaded a newton at a time, read to the nearest 3 mm. The steepest and shallowest lines through every error bar say how well its stiffness is known.',
+    build: () => {
+      const tab = makeTab('fitting', 'Spring');
+      tab.fitting = {
+        ...tab.fitting,
+        columns: ['force (N)', 'extension (cm)'],
+        rows: [[1, 2.1], [2, 3.9], [3, 6.2], [4, 7.9], [5, 10.1], [6, 12.1]],
+        xColumn: 0,
+        yColumn: 1,
+        model: 'linear',
+        showResiduals: false,
+        showBand: false,
+        yErrorFixed: 0.3,
+        showExtremes: true,
+        pointShape: 'cross',
+        sourceName: 'made-up readings',
+      };
+      tab.axes = { ...tab.axes, key: 'top-left' };
+      return tab;
+    },
+  },
+  {
     id: 'regression',
     mode: 'fitting',
     title: 'Fitting a logistic curve',
@@ -588,11 +713,19 @@ export const EXAMPLES: Example[] = [
       ];
       tab.mechanics = {
         ...tab.mechanics,
-        world: { ...tab.mechanics.world, bodies, links: [rod('r1', 'pivot', 'm1', 'Upper rod'), rod('r2', 'm1', 'm2', 'Lower rod')], surfaces: [], pulleys: [] },
+        world: {
+          ...tab.mechanics.world,
+          bodies,
+          links: [rod('r1', 'pivot', 'm1', 'Upper rod'), rod('r2', 'm1', 'm2', 'Lower rod')],
+          surfaces: [],
+          pulleys: [],
+          // The lowest either of them can hang, so no store is ever negative.
+          datum: -0.5,
+        },
         measurements: [
           probe('p1', 'angle', 'r1', 0),
           probe('p2', 'angle', 'r2', 1),
-          probe('p3', 'total', '', 2),
+          probe('p3', 'stores', '', 2),
         ],
         showTrails: true,
         showForces: false,
@@ -644,7 +777,7 @@ export const EXAMPLES: Example[] = [
       block.radius = 0.2;
       tab.mechanics = {
         ...tab.mechanics,
-        world: { ...tab.mechanics.world, bodies: [block], links: [], surfaces: [ramp], pulleys: [] },
+        world: { ...tab.mechanics.world, bodies: [block], links: [], surfaces: [ramp], pulleys: [], datum: -0.9 },
         measurements: [probe('p1', 'speed', 'block', 0), probe('p2', 'normal', 'block', 1), probe('p3', 'friction', 'block', 2)],
         showForces: true,
       };
@@ -718,6 +851,7 @@ export const EXAMPLES: Example[] = [
               colour: '#94a3b8',
             },
           ],
+          datum: -3.4,
         },
         measurements: [probe('p1', 'vy', 'heavy', 0), probe('p2', 'force', 'peg', 1)],
         showForces: true,
@@ -754,7 +888,7 @@ export const EXAMPLES: Example[] = [
       tab.mechanics = {
         ...tab.mechanics,
         world: { ...tab.mechanics.world, bodies: [ball], links: [], surfaces: [floor], pulleys: [] },
-        measurements: [probe('p1', 'y', 'ball', 0), probe('p2', 'total', '', 1)],
+        measurements: [probe('p1', 'y', 'ball', 0), probe('p2', 'thermal', '', 1)],
         showTrails: true,
         showForces: false,
       };
@@ -764,7 +898,645 @@ export const EXAMPLES: Example[] = [
     },
   },
 
+  {
+    id: 'colliding-trolleys',
+    mode: 'mechanics',
+    title: 'Colliding trolleys',
+    blurb: 'Momentum before and after, set out as a table. Slide e from 1 to 0 and only the kinetic energy changes.',
+    build: () => {
+      const tab = makeTab('mechanics', 'Trolleys');
+      const a = mass('a', -2.6, 0.4, 2, 'A', 1);
+      const b = mass('b', 2, 0.4, 1, 'B', 2);
+      for (const body of [a, b]) {
+        body.radius = 0.4;
+        body.shape = 'block';
+      }
+      a.vx = 3;
+      b.vx = -1;
+      const track: Surface = {
+        id: 'track',
+        x0: -4,
+        y0: 0,
+        x1: 6,
+        y1: 0,
+        muK: 0,
+        muS: 0,
+        restitution: 0,
+        flip: false,
+        label: 'Track',
+        colour: '#94a3b8',
+      };
+      tab.mechanics = {
+        ...tab.mechanics,
+        world: { ...tab.mechanics.world, bodies: [a, b], links: [], surfaces: [track], pulleys: [], bounce: 0.5, datum: 0.4 },
+        measurements: [probe('p1', 'px', 'a', 1), probe('p2', 'px', 'b', 2), probe('p3', 'totalPx', '', 0)],
+        showForces: false,
+        showVelocities: true,
+        showTrails: false,
+      };
+      tab.viewport = { xMin: -4, xMax: 6, yMin: -3.2, yMax: 3.8 };
+      tab.timeline = { ...tab.timeline, tMax: 2.4, playing: true, speed: 0.5 };
+      return tab;
+    },
+  },
+  {
+    id: 'overstretched-spring',
+    mode: 'mechanics',
+    title: 'A spring stretched too far',
+    blurb: 'Force against extension, out and back. Keep the pull under 8 N and it is one straight line.',
+    build: () => {
+      const tab = makeTab('mechanics', 'Overstretched');
+      const clamp = mechAnchor('clamp', 0, 0.45, 'Clamp');
+      clamp.radius = 0.03;
+      const end = mass('end', 0, -0.05, 0.05, 'End', 0);
+      end.radius = 0.04;
+      const spring: Link = {
+        id: 'spring',
+        kind: 'spring',
+        a: 'clamp',
+        b: 'end',
+        length: 0.5,
+        stiffness: 40,
+        damping: 0.3,
+        limit: 8,
+        label: 'Spring',
+        colour: '#cbd5e1',
+      };
+      tab.mechanics = {
+        ...tab.mechanics,
+        world: {
+          ...tab.mechanics.world,
+          // No weight, so that the pull is the only thing stretching it.
+          gravity: 0,
+          bodies: [clamp, end],
+          links: [spring],
+          surfaces: [],
+          pulleys: [],
+          pushes: [pull('end', 13, 270, 'pulse', 0, 10)],
+        },
+        measurements: [probe('p1', 'extension', 'spring', 1), probe('p2', 'force', 'spring', 0)],
+        plotMode: 'phase',
+        phaseX: 'p1',
+        phaseY: 'p2',
+        showTrails: false,
+        showValues: false,
+      };
+      tab.viewport = { xMin: -1.2, xMax: 1.2, yMin: -1.15, yMax: 0.65 };
+      tab.timeline = { ...tab.timeline, tMax: 10, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'driven-to-resonance',
+    mode: 'mechanics',
+    title: 'Driven to resonance',
+    blurb: 'A small push, repeated at the right moment. Move the frequency off 1.3 Hz and it barely stirs.',
+    build: () => {
+      const tab = makeTab('mechanics', 'Resonance');
+      const wall = mechAnchor('wall', -2, 0, 'Wall');
+      const block = mass('block', 0, 0, 0.6, 'Block', 0);
+      block.radius = 0.2;
+      block.shape = 'block';
+      const spring: Link = {
+        id: 'spring',
+        kind: 'spring',
+        a: 'wall',
+        b: 'block',
+        length: null,
+        stiffness: 40,
+        damping: 0.5,
+        label: 'Spring',
+        colour: '#cbd5e1',
+      };
+      tab.mechanics = {
+        ...tab.mechanics,
+        world: {
+          ...tab.mechanics.world,
+          gravity: 0,
+          bodies: [wall, block],
+          links: [spring],
+          surfaces: [],
+          pulleys: [],
+          pushes: [{ ...pull('block', 3, 0, 'repeat', 0, null), frequency: 1.3 }],
+        },
+        measurements: [probe('p1', 'x', 'block', 0), probe('p2', 'push', 'block', 1)],
+        showTrails: false,
+      };
+      tab.viewport = { xMin: -2.6, xMax: 2.6, yMin: -1.8, yMax: 1.8 };
+      tab.timeline = { ...tab.timeline, tMax: 15, playing: true };
+      return tab;
+    },
+  },
+
   // ---------------------------------------------------------------- circuits
+
+  // ------------------------------------------------------ magnets and charges
+
+  {
+    id: 'let-the-magnets-go',
+    mode: 'magnets',
+    title: 'Let the magnets go',
+    blurb: 'Press play and the right-hand magnet snaps across. Turn it round in the panel and it is thrown off instead.',
+    build: () => {
+      const tab = makeTab('magnets', 'Two magnets');
+      tab.magnets = { ...tab.magnets, dials: [{ id: 'm2.x', min: 3.5, max: 9 }, { id: 'm2.angle', min: 0, max: 180 }] };
+      tab.timeline = { ...tab.timeline, tMax: 1.2, mode: 'once' };
+      return tab;
+    },
+  },
+  {
+    id: 'iron-in-a-solenoid',
+    mode: 'magnets',
+    title: 'What an iron core does',
+    blurb: 'A coil is a bar magnet you can switch off. Turn the core on and watch how many more lines come out of the ends.',
+    build: () => {
+      const tab = makeTab('magnets', 'Solenoid');
+      tab.magnets = {
+        ...tab.magnets,
+        pieces: [
+          board('s1', 'coil', 0, 0, 'Solenoid', { length: 9, width: 3.4, turns: 100, current: 2 }),
+          board('c1', 'compass', 8.5, 0, 'Compass'),
+        ],
+        dials: [{ id: 's1.current', min: -5, max: 5 }, { id: 's1.core', min: null, max: null }],
+        lineScale: 6e-6,
+        showForces: false,
+      };
+      return tab;
+    },
+  },
+  {
+    id: 'two-plates',
+    mode: 'magnets',
+    title: 'Between two charged plates',
+    blurb: 'Even in the middle, bulging at the edges. The dashed lines are a fixed number of volts apart; drag the test charge across them.',
+    build: () => {
+      const tab = makeTab('magnets', 'Plates');
+      const plate = (id: string, y: number, charge: number) => ({ id, kind: 'plate' as const, x: 0, y, angle: 0, free: false, label: charge > 0 ? 'Upper plate' : 'Lower plate', values: { charge, length: 12 } });
+      tab.magnets = {
+        ...tab.magnets,
+        view: 'charges',
+        charges: [plate('p1', 2.5, 60), plate('p2', -2.5, -60), { id: 'q', kind: 'probe', x: -2, y: 0, angle: 0, free: false, label: 'Test charge', values: { charge: 1 } }],
+        lines: 24,
+        showPotential: true,
+      };
+      return tab;
+    },
+  },
+  {
+    id: 'charged-until-it-sparks',
+    mode: 'magnets',
+    title: 'Charged until it sparks',
+    blurb: 'A dome fills with charge until the air in the gap gives way. Widen the gap and it waits longer for a bigger spark.',
+    build: () => {
+      const tab = makeTab('magnets', 'Dome');
+      tab.magnets = { ...tab.magnets, view: 'spark', lines: 16, dials: [{ id: 'spark.gap', min: 1, max: 10 }] };
+      tab.timeline = { ...tab.timeline, tMax: 6, speed: 1, playing: true };
+      return tab;
+    },
+  },
+
+  // ------------------------------------------------------------------ machines
+
+  {
+    id: 'motor-and-its-split-ring',
+    mode: 'machines',
+    title: 'A motor, and why it needs a split ring',
+    blurb: 'It winds itself up to speed. Change the contacts to slip rings and it only rocks to and fro.',
+    build: () => {
+      const tab = makeTab('machines', 'Motor');
+      tab.machines = { ...tab.machines, dials: [{ id: 'coil.voltage', min: -6, max: 6 }, { id: 'coil.load', min: 0, max: 10 }] };
+      tab.timeline = { ...tab.timeline, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'alternator',
+    mode: 'machines',
+    title: 'The same coil as a generator',
+    blurb: 'Turn it by hand and it gives ac. Its voltage is greatest when the coil lies flat along the field, and nothing when it stands across.',
+    build: () => {
+      const tab = makeTab('machines', 'Alternator');
+      tab.machines = {
+        ...tab.machines,
+        choices: { ...tab.machines.choices, 'coil.drive': 'generator', 'coil.contacts': 'slip' },
+        charted: ['coil.output', 'coil.flux'],
+        dials: [{ id: 'coil.speed', min: 0, max: 3 }],
+      };
+      tab.timeline = { ...tab.timeline, tMax: 2, speed: 0.5, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'magnet-through-a-coil',
+    mode: 'machines',
+    title: 'A magnet through a coil',
+    blurb: 'One way going in, the other way coming out, and always pushed back. Break the circuit and nothing holds it.',
+    build: () => {
+      const tab = makeTab('machines', 'Induction');
+      tab.machines = {
+        ...tab.machines,
+        view: 'induce',
+        choices: { ...tab.machines.choices, 'induce.motion': 'through' },
+        charted: ['induce.voltage', 'induce.push'],
+        dials: [{ id: 'induce.speed', min: 10, max: 60 }],
+      };
+      tab.timeline = { ...tab.timeline, tMax: 1.4, speed: 0.2, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'transformer-on-a-battery',
+    mode: 'machines',
+    title: 'Why a transformer needs ac',
+    blurb: 'Connect it to a battery and there is one short pulse, then nothing at all. Change the supply back to alternating to see it work.',
+    build: () => {
+      const tab = makeTab('machines', 'Transformer');
+      tab.machines = { ...tab.machines, view: 'transformer', choices: { ...tab.machines.choices, 'transformer.supply': 'dc' } };
+      tab.timeline = { ...tab.timeline, tMax: 0.1, speed: 0.01, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'national-grid',
+    mode: 'machines',
+    title: 'Four hundred thousand volts',
+    blurb: 'Send twenty megawatts at any voltage you like, and see what is left at the other end.',
+    build: () => {
+      const tab = makeTab('machines', 'Grid');
+      tab.machines = { ...tab.machines, view: 'grid', values: { ...tab.machines.values, 'grid.line': 50 }, dials: [{ id: 'grid.line', min: 25, max: 400 }, { id: 'grid.power', min: 1, max: 50 }] };
+      tab.timeline = { ...tab.timeline, tMax: 10, speed: 1, playing: true };
+      return tab;
+    },
+  },
+
+  // ---------------------------------------------------------------- vectors
+
+  {
+    id: 'two-forces-and-their-resultant',
+    mode: 'geometry',
+    title: 'Two forces and their resultant',
+    blurb: 'Drag the end of either arrow. The red one is what they come to together, measured and all.',
+    build: () => {
+      const tab = makeTab('geometry', 'Forces');
+      const object = (id: string, kind: GeoObject['kind'], parents: string[], colour: string, more: Partial<GeoObject> = {}): GeoObject => ({ id, kind, parents, colour, label: '', visible: true, ...more });
+      tab.geometry = {
+        ...tab.geometry,
+        view: 'measure',
+        unit: 'N',
+        snap: 0.5,
+        objects: [
+          object('o', 'point', [], '#94a3b8', { x: -3, y: -2, label: 'O' }),
+          object('a', 'point', [], '#34d399', { x: 1, y: -2 }),
+          object('b', 'point', [], '#fbbf24', { x: 0, y: 1 }),
+          object('f', 'vector', ['o', 'a'], '#34d399', { label: 'F' }),
+          object('g', 'vector', ['o', 'b'], '#fbbf24', { label: 'G' }),
+          object('moved', 'translate', ['g', 'o', 'a'], '#fbbf24', { dashed: true }),
+          object('r', 'resultant', ['f', 'g'], '#f87171', { label: 'R' }),
+          object('fl', 'length', ['f'], '#34d399'),
+          object('gl', 'length', ['g'], '#fbbf24'),
+          object('rl', 'length', ['r'], '#f87171'),
+        ],
+      };
+      tab.viewport = { xMin: -5, xMax: 7, yMin: -3.5, yMax: 4.5 };
+      return tab;
+    },
+  },
+
+  // -------------------------------------------------------------------- rays
+
+  {
+    id: 'light-trapped-in-glass',
+    mode: 'rays',
+    title: 'Light trapped in glass',
+    blurb: 'Turn up the angle. The ray leaving skims lower and lower, and past 41.8° there is no way out: all of it is reflected.',
+    build: () => {
+      const tab = makeTab('rays', 'Total reflection');
+      tab.rays = {
+        ...tab.rays,
+        // Shone straight through the curved side at the middle of the flat one.
+        optics: [bench('box', 'box', 9 * Math.sin((35 * Math.PI) / 180), -9 * Math.cos((35 * Math.PI) / 180), 125, 'Ray box'), bench('half', 'half', 0, 0, 90, 'Glass', { radius: 5 })],
+        dials: [{ id: 'box.incidence', min: 0, max: 80 }],
+        showPartial: true,
+      };
+      return tab;
+    },
+  },
+  {
+    id: 'white-light-in-a-prism',
+    mode: 'rays',
+    title: 'White light through a prism',
+    blurb: 'Violet is slowed a little more than red, so it is bent a little more, twice.',
+    build: () => {
+      const tab = makeTab('rays', 'Prism');
+      tab.rays = {
+        ...tab.rays,
+        optics: [bench('box', 'box', -9, -2.2, 18, 'Ray box', { white: 1 }), bench('prism', 'prism', 0, 0, 0, 'Prism', { index: 1.62, length: 9 })],
+        dials: [{ id: 'prism.index', min: 1, max: 2 }],
+        showAngles: false,
+      };
+      return tab;
+    },
+  },
+  {
+    id: 'why-light-bends',
+    mode: 'rays',
+    title: 'Why light bends',
+    blurb: 'One end of each crest reaches the glass first and is slowed first, so the crest swings round. Nothing else is going on.',
+    build: () => {
+      const tab = makeTab('rays', 'Wavefronts');
+      tab.rays = {
+        ...tab.rays,
+        optics: [bench('box', 'box', -6.6, 6.6, -45, 'Ray box', { width: 4 }), bench('block', 'block', 0, -4.5, 0, 'Glass', { length: 26, width: 11 })],
+        dials: [{ id: 'block.index', min: 1, max: 2.5 }],
+        showAngles: false,
+        showFronts: true,
+      };
+      tab.timeline = { ...tab.timeline, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'magnifying-glass',
+    mode: 'rays',
+    title: 'A magnifying glass, and then a projector',
+    blurb: 'Held close, the image is upright and larger. Drag the object back through the focus and it turns over and becomes real.',
+    build: () => {
+      const tab = makeTab('rays', 'Lens');
+      tab.rays = {
+        ...tab.rays,
+        view: 'lens',
+        values: { ...tab.rays.values, 'lens.focal': 12, 'lens.object': 7, 'lens.height': 3 },
+        dials: [{ id: 'lens.object', min: 2, max: 30 }],
+      };
+      return tab;
+    },
+  },
+  {
+    id: 'red-in-green-light',
+    mode: 'rays',
+    title: 'A red thing in green light',
+    blurb: 'There is no red for it to reflect, so it looks black. Try every other light on it.',
+    build: () => {
+      const tab = makeTab('rays', 'Colour');
+      tab.rays = { ...tab.rays, view: 'colour', choices: { ...tab.rays.choices, 'colour.source': 'green', 'colour.surface': 'red' } };
+      return tab;
+    },
+  },
+  {
+    id: 'the-core-is-liquid',
+    mode: 'rays',
+    title: 'How we know the core is liquid',
+    blurb: 'S waves cannot cross a liquid, and half the world never feels them. A hundred times faster than life.',
+    build: () => {
+      const tab = makeTab('rays', 'Earthquake');
+      tab.rays = { ...tab.rays, view: 'earth', showNames: true, dials: [{ id: 'earth.station', min: 5, max: 180 }] };
+      tab.timeline = { ...tab.timeline, tMax: 1600, speed: 100, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+
+  // ------------------------------------------------------------------- forces
+
+  {
+    id: 'make-it-balance',
+    mode: 'forces',
+    title: 'Make it balance',
+    blurb: 'Four newtons on one side, three on the other. Find the place for the three, and press play to see if you have.',
+    build: () => {
+      const tab = makeTab('forces', 'Beam');
+      tab.forces = { ...tab.forces, values: { ...tab.forces.values, 'beam.rightAt': 25 }, dials: [{ id: 'beam.rightAt', min: 0, max: 50 }, { id: 'beam.right', min: 0, max: 10 }] };
+      tab.timeline = { ...tab.timeline, tMax: 6, mode: 'once' };
+      return tab;
+    },
+  },
+  {
+    id: 'three-times-the-teeth',
+    mode: 'forces',
+    title: 'Three times the teeth',
+    blurb: 'A third of the speed and three times the turning force. Put one in between, and only the direction changes.',
+    build: () => {
+      const tab = makeTab('forces', 'Gears');
+      tab.forces = { ...tab.forces, view: 'gears', dials: [{ id: 'gears.first', min: 8, max: 40 }, { id: 'gears.second', min: 8, max: 40 }, { id: 'gears.between', min: 0, max: 30 }] };
+      tab.timeline = { ...tab.timeline, tMax: 60, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'how-hollow-is-a-ship',
+    mode: 'forces',
+    title: 'How hollow is a ship?',
+    blurb: 'Solid steel goes straight down. Hollow it out until the water it pushes aside weighs as much as it does.',
+    build: () => {
+      const tab = makeTab('forces', 'Steel');
+      tab.forces = {
+        ...tab.forces,
+        view: 'float',
+        values: { ...tab.forces.values, 'float.from': 30, 'float.hollow': 80 },
+        choices: { ...tab.forces.choices, 'float.solid': 'steel' },
+        dials: [{ id: 'float.hollow', min: 0, max: 95 }, { id: 'float.liquid', min: null, max: null }],
+      };
+      tab.timeline = { ...tab.timeline, tMax: 12, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'falling-round-the-earth',
+    mode: 'forces',
+    title: 'Falling round the Earth',
+    blurb: 'At 100% it goes round for ever. A little less and it dips in; a lot less and it lands; past 141% it never comes back.',
+    build: () => {
+      const tab = makeTab('forces', 'Orbit');
+      tab.forces = { ...tab.forces, view: 'orbit', values: { ...tab.forces.values, 'orbit.earthAt': 26.6 }, dials: [{ id: 'orbit.speed', min: 0, max: 150 }] };
+      tab.timeline = { ...tab.timeline, tMax: 40, playing: true };
+      return tab;
+    },
+  },
+
+  // ------------------------------------------------------------------ ripples
+
+  {
+    id: 'ripples-through-a-gap',
+    mode: 'ripples',
+    title: 'Ripples through a gap',
+    blurb: 'Straight waves come out round. Widen the gap and they hardly notice it.',
+    build: () => {
+      const tab = makeTab('ripples', 'Gap');
+      tab.ripples = { ...tab.ripples, choices: { ...tab.ripples.choices, 'tank.obstacle': 'gap' }, dials: [{ id: 'tank.gap', min: 0.5, max: 12 }, { id: 'tank.frequency', min: 4, max: 20 }] };
+      tab.timeline = { ...tab.timeline, tMax: 6, speed: 0.2, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'ripples-from-two-points',
+    mode: 'ripples',
+    title: 'Two dippers in step',
+    blurb: 'Where crest meets crest the water leaps, and between them are lines where it is always flat.',
+    build: () => {
+      const tab = makeTab('ripples', 'Two points');
+      tab.ripples = { ...tab.ripples, values: { ...tab.ripples.values, 'tank.frequency': 10 }, choices: { ...tab.ripples.choices, 'tank.dipper': 'two' }, dials: [{ id: 'tank.frequency', min: 4, max: 20 }] };
+      tab.timeline = { ...tab.timeline, tMax: 6, speed: 0.2, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'the-air-in-a-sound',
+    mode: 'ripples',
+    title: 'The air in a sound',
+    blurb: 'Follow the red one. The sound goes past it and away, and it is still where it was.',
+    build: () => {
+      const tab = makeTab('ripples', 'Sound');
+      tab.ripples = { ...tab.ripples, view: 'shaking', dials: [{ id: 'shaking.kind', min: null, max: null }, { id: 'shaking.size', min: 0, max: 1.4 }] };
+      tab.timeline = { ...tab.timeline, tMax: 20, playing: true };
+      return tab;
+    },
+  },
+
+  // ------------------------------------------------------------------ nuclear
+
+  {
+    id: 'gold-foil',
+    mode: 'nuclear',
+    title: 'The gold foil experiment',
+    blurb: 'Two thousand alphas a second. Nearly all go straight on; wait long enough and one comes back. Then try it on a plum pudding.',
+    build: () => {
+      const tab = makeTab('nuclear', 'Gold foil');
+      tab.nuclear = { ...tab.nuclear, view: 'foil', dials: [{ id: 'foil.model', min: null, max: null }, { id: 'foil.thickness', min: 0.1, max: 2 }] };
+      tab.timeline = { ...tab.timeline, tMax: 60, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'which-one-next',
+    mode: 'nuclear',
+    title: 'Which one goes next?',
+    blurb: 'Nobody can say. But half of them go every five seconds, near enough.',
+    build: () => {
+      const tab = makeTab('nuclear', 'Decay');
+      tab.nuclear = { ...tab.nuclear, view: 'decay', dials: [{ id: 'decay.count', min: 10, max: 900 }, { id: 'decay.halfLife', min: 2, max: 12 }, { id: 'decay.sample', min: null, max: null }] };
+      tab.timeline = { ...tab.timeline, tMax: 30, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'paper-aluminium-lead',
+    mode: 'nuclear',
+    title: 'Paper, aluminium, lead',
+    blurb: 'One sheet stops the alphas dead. Change the source, and then find something that stops that.',
+    build: () => {
+      const tab = makeTab('nuclear', 'Absorbers');
+      tab.nuclear = {
+        ...tab.nuclear,
+        view: 'bench',
+        values: { ...tab.nuclear.values, 'bench.thickness': 0.1 },
+        choices: { ...tab.nuclear.choices, 'bench.absorber': 'paper' },
+        dials: [{ id: 'bench.source', min: null, max: null }, { id: 'bench.absorber', min: null, max: null }, { id: 'bench.thickness', min: 0.1, max: 50 }, { id: 'bench.distance', min: 1, max: 50 }],
+      };
+      tab.timeline = { ...tab.timeline, tMax: 60, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'hold-the-reactor-steady',
+    mode: 'nuclear',
+    title: 'Hold the reactor steady',
+    blurb: 'Pull the control rods out and it grows; push them in and it dies. There is a place in between, and it does not stay put.',
+    build: () => {
+      const tab = makeTab('nuclear', 'Reactor');
+      tab.nuclear = { ...tab.nuclear, view: 'chain', choices: { ...tab.nuclear.choices, 'chain.pile': 'reactor' }, dials: [{ id: 'chain.rods', min: 0, max: 100 }] };
+      tab.timeline = { ...tab.timeline, tMax: 40, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'hydrogens-red-line',
+    mode: 'nuclear',
+    title: 'Hydrogen’s red line',
+    blurb: 'Fall from level 3 to level 2 and out comes 656 nm, every time. Try from 4, and it is blue-green.',
+    build: () => {
+      const tab = makeTab('nuclear', 'Levels');
+      tab.nuclear = { ...tab.nuclear, view: 'levels', dials: [{ id: 'levels.lower', min: null, max: null }, { id: 'levels.upper', min: null, max: null }] };
+      tab.timeline = { ...tab.timeline, tMax: 60, playing: true };
+      return tab;
+    },
+  },
+
+  // -------------------------------------------------------------------- heat
+
+  {
+    id: 'solid-liquid-gas',
+    mode: 'heat',
+    title: 'Solid, liquid and gas',
+    blurb: 'The same particles in the same box, cold, warm and hot. All they are told is that they attract one another.',
+    build: () => {
+      const tab = makeTab('heat', 'Three states');
+      tab.timeline = { ...tab.timeline, tMax: 20, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'melt-them-and-freeze-them',
+    mode: 'heat',
+    title: 'Melt them, then freeze them again',
+    blurb: 'Watch the two bars stay level: all the heat is in there, moving the particles or pulling them apart. Then turn the heater to a cooler.',
+    build: () => {
+      const tab = makeTab('heat', 'Particles');
+      tab.heat = { ...tab.heat, view: 'box', dials: [{ id: 'box.heater', min: -5, max: 5 }] };
+      tab.timeline = { ...tab.timeline, tMax: 60, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'ice-to-steam',
+    mode: 'heat',
+    title: 'From ice to steam',
+    blurb: 'A hundred grams of ice at 500 W. Two long waits, and the second is nearly seven times the first.',
+    build: () => {
+      const tab = makeTab('heat', 'Water');
+      tab.heat = {
+        ...tab.heat,
+        view: 'heater',
+        values: { ...tab.heat.values, 'heater.mass': 0.1, 'heater.power': 500, 'heater.start': -20 },
+        choices: { ...tab.heat.choices, 'heater.substance': 'water', 'heater.show': 'both' },
+      };
+      tab.timeline = { ...tab.timeline, tMax: 640, speed: 25, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'brick-against-foam',
+    mode: 'heat',
+    title: 'Ten centimetres of brick, or of foam',
+    blurb: 'Two rooms on a freezing night with the heating off. Each dot is the same amount of energy, and each second is an hour.',
+    build: () => {
+      const tab = makeTab('heat', 'Walls');
+      tab.heat = {
+        ...tab.heat,
+        view: 'wall',
+        values: { ...tab.heat.values, 'wall.thicknessB': 10 },
+        choices: { ...tab.heat.choices, 'wall.materialB': 'foam' },
+        dials: [{ id: 'wall.materialA', min: null, max: null }, { id: 'wall.thicknessA', min: 2, max: 60 }],
+      };
+      tab.timeline = { ...tab.timeline, tMax: 24, mode: 'once', playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'why-the-earth-is-not-frozen',
+    mode: 'heat',
+    title: 'Why the Earth is not frozen',
+    blurb: 'Take away the infrared that the air absorbs and it settles at 18 °C below zero. Each second is a year.',
+    build: () => {
+      const tab = makeTab('heat', 'The Earth');
+      tab.heat = {
+        ...tab.heat,
+        view: 'earth',
+        values: { ...tab.heat.values, 'earth.air': 0 },
+        dials: [{ id: 'earth.air', min: 0, max: 100 }, { id: 'earth.reflects', min: 0, max: 80 }],
+      };
+      tab.timeline = { ...tab.timeline, tMax: 30, mode: 'once', playing: true };
+      return tab;
+    },
+  },
 
   {
     id: 'rc-charging',
@@ -798,7 +1570,7 @@ export const EXAMPLES: Example[] = [
     id: 'rlc-ringing',
     mode: 'circuits',
     title: 'RLC ringing',
-    blurb: 'An underdamped loop. Raise R past the critical value in the panel and the oscillation dies.',
+    blurb: 'An underdamped loop. Raise R past the critical value and the oscillation dies.',
     build: () => {
       const tab = makeTab('circuits', 'RLC');
       tab.circuits = {
@@ -815,6 +1587,7 @@ export const EXAMPLES: Example[] = [
           ],
         },
         readings: [reading('a', 'voltage', 'c', 0), reading('b', 'current', 'l', 1)],
+        dials: [{ id: 'r.resistance', min: 10, max: 1000 }],
         analysis: 'transient',
       };
       tab.viewport = { xMin: -0.9, xMax: 4.9, yMin: -2.4, yMax: 1.4 };
@@ -846,6 +1619,7 @@ export const EXAMPLES: Example[] = [
           ],
         },
         readings: [reading('a', 'current', 'led', 0), reading('b', 'voltage', 'led', 1)],
+        dials: [{ id: 'r.resistance', min: 100, max: 10000 }],
         analysis: 'dc',
       };
       tab.viewport = { xMin: -0.9, xMax: 4.9, yMin: -2.4, yMax: 1.4 };
@@ -876,9 +1650,112 @@ export const EXAMPLES: Example[] = [
           ],
         },
         readings: [reading('a', 'voltage', 'vm', 0), reading('b', 'resistance', 'th', 1)],
+        dials: [{ id: 'temperature', min: -20, max: 100 }],
         analysis: 'dc',
       };
       tab.viewport = { xMin: -0.9, xMax: 4.4, yMin: -2.4, yMax: 2 };
+      return tab;
+    },
+  },
+  {
+    id: 'lamp-is-not-a-resistor',
+    mode: 'circuits',
+    title: 'A lamp is not a resistor',
+    blurb: 'The supply turns itself up, down and through zero while the graph draws current against voltage. The filament heats up, so the line bends.',
+    build: () => {
+      const tab = makeTab('circuits', 'Lamp I–V');
+      tab.circuits = {
+        ...tab.circuits,
+        world: {
+          ...tab.circuits.world,
+          elements: [
+            part('supply', 'supply', 0, 0, 'h', 'Supply', { voltage: 6, sweep: 400 }, true),
+            part('am', 'ammeter', 1, 0, 'h', 'A'),
+            part('lamp', 'bulb', 2, 0, 'h', 'Lamp', { resistance: 12, rating: 3, filament: 1 }),
+            part('gnd', 'ground', 2, -1, 'v', ''),
+            ...rail(3, -1),
+          ],
+        },
+        readings: [reading('a', 'voltage', 'lamp', 0), reading('b', 'current', 'lamp', 1), reading('c', 'filament', 'lamp', 2)],
+        plotMode: 'phase',
+        phaseX: 'a',
+        phaseY: 'b',
+        analysis: 'transient',
+      };
+      tab.viewport = { xMin: -0.9, xMax: 3.9, yMin: -2.4, yMax: 1.4 };
+      // Slow enough for the filament to keep up with the dial, and quick enough
+      // to sit through.
+      tab.timeline = { ...tab.timeline, tMax: 400, speed: 40, playing: true };
+      return tab;
+    },
+  },
+  {
+    id: 'length-of-a-wire',
+    mode: 'circuits',
+    title: 'Resistance and the length of a wire',
+    blurb: 'Slide the clip, press Take a reading, and slide it again. The graph is made of nothing but the readings you took.',
+    build: () => {
+      const tab = makeTab('circuits', 'Test wire');
+      tab.circuits = {
+        ...tab.circuits,
+        world: {
+          ...tab.circuits.world,
+          elements: [
+            part('supply', 'supply', 0, 0, 'h', 'Supply', { voltage: 1.5 }, true),
+            part('am', 'ammeter', 1, 0, 'h', 'A'),
+            part('wire', 'testwire', 2, 0, 'h', 'Wire', { length: 20, diameter: 0.3, resistivity: 49 }),
+            part('vm', 'voltmeter', 2, 1, 'h', 'V', { resistance: 1e7 }),
+            part('gnd', 'ground', 2, -1, 'v', ''),
+            ...rail(3, -1),
+            part('w7', 'wire', 2, 0, 'v', ''),
+            part('w8', 'wire', 3, 0, 'v', ''),
+          ],
+        },
+        readings: [
+          reading('a', 'length', 'wire', 0),
+          reading('b', 'voltage', 'vm', 1),
+          reading('c', 'current', 'am', 2),
+          reading('d', 'resistance', 'wire', 3),
+        ],
+        dials: [{ id: 'wire.length', min: 10, max: 100 }],
+        phaseX: 'a',
+        phaseY: 'd',
+        analysis: 'dc',
+      };
+      tab.viewport = { xMin: -0.9, xMax: 3.9, yMin: -2.4, yMax: 2 };
+      return tab;
+    },
+  },
+  {
+    id: 'night-light',
+    mode: 'circuits',
+    title: 'A night light',
+    blurb: 'In daylight the LDR steals the current from the LED beside it. Turn the light level down and the LED comes on.',
+    build: () => {
+      const tab = makeTab('circuits', 'Night light');
+      tab.circuits = {
+        ...tab.circuits,
+        world: {
+          ...tab.circuits.world,
+          light: 500,
+          elements: [
+            part('battery', 'battery', 0, 0, 'h', 'Battery', { emf: 1.5, cells: 4, internal: 0.3 }, true),
+            part('r', 'resistor', 1, 0, 'h', 'R', { resistance: 1000 }),
+            part('ldr', 'ldr', 2, 0, 'h', 'LDR', { r10: 5000, gamma: 0.7 }),
+            part('led', 'led', 2, 1, 'h', 'LED', { forward: 2, ideality: 2, rating: 0.005 }),
+            part('gnd', 'ground', 2, -1, 'v', ''),
+            ...rail(3, -1),
+            part('w7', 'wire', 2, 0, 'v', ''),
+            part('w8', 'wire', 3, 0, 'v', ''),
+          ],
+        },
+        readings: [reading('a', 'light', 'ldr', 0), reading('b', 'resistance', 'ldr', 1), reading('c', 'voltage', 'led', 2), reading('d', 'current', 'led', 3)],
+        dials: [{ id: 'light', min: 1, max: 1000 }],
+        phaseX: 'a',
+        phaseY: 'd',
+        analysis: 'dc',
+      };
+      tab.viewport = { xMin: -0.9, xMax: 3.9, yMin: -2.4, yMax: 2 };
       return tab;
     },
   },
@@ -2025,6 +2902,10 @@ function rod(id: string, a: string, b: string, label: string): Link {
   return { id, kind: 'rod', a, b, length: null, stiffness: 0, damping: 0, label, colour: '#cbd5e1' };
 }
 
+function pull(body: string, size: number, angle: number, shape: PushShape, from: number, to: number | null): Push {
+  return { id: `pull-${body}`, body, size, angle, shape, from, to, frequency: 1, label: 'Pull', colour: FORCE_COLOURS.push };
+}
+
 function probe(id: string, kind: Measurement['kind'], target: string, colour: number): Measurement {
   return { id, kind, target, colour: SERIES_COLOURS[colour % SERIES_COLOURS.length], visible: true };
 }
@@ -2050,9 +2931,19 @@ function rail(width: number, bottom: number): CircuitElement[] {
   return out;
 }
 
+/** One thing on the light bench. */
+function bench(id: string, kind: OpticKind, x: number, y: number, angle: number, label: string, values: Record<string, number> = {}): Optic {
+  return { id, kind, x, y, angle, label, values: { ...opticValues(kind), ...values } };
+}
+
+/** One piece of the magnets board. */
+function board(id: string, kind: PieceKind, x: number, y: number, label: string, values: Record<string, number> = {}): Piece {
+  return { id, kind, x, y, angle: 0, free: false, label, values: { ...pieceValues(kind), ...values } };
+}
+
 function reading(
   id: string,
-  kind: 'voltage' | 'current' | 'power' | 'resistance' | 'charge' | 'brightness' | 'stored',
+  kind: ReadingKind,
   target: string,
   colour: number,
 ) {

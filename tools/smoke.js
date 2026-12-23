@@ -212,6 +212,13 @@ function step(label) {
     // so the directory still reads in the order the run produced it.
     ['waves', 'Waves and optics', '17-waves'],
     ['signals', 'Signal processing', '18-signals'],
+    ['magnets', 'Magnets and charges', '29-magnets'],
+    ['machines', 'Motors and generators', '30-machines'],
+    ['rays', 'Rays, lenses and colour', '31-rays'],
+    ['heat', 'Heating and states of matter', '32-heat'],
+    ['nuclear', 'Atoms and nuclei', '33-nuclear'],
+    ['ripples', 'Ripples and particle waves', '34-ripples'],
+    ['forces', 'Moments, pressure and orbits', '35-forces'],
   ];
 
   for (const [id, label, shot] of modes) {
@@ -260,35 +267,51 @@ function step(label) {
      * This used to compare `toDataURL().length` before and after, which sounds
      * reasonable and is worthless: a build whose trajectory never advanced at
      * all still passed it, because something else on the canvas differed by a
-     * byte. The energy readout is in the DOM and is a statement about the
+     * byte. The energy bars are in the DOM and are a statement about the
      * physics — a bob released from rest has no kinetic energy, and a bob that
      * has fallen most of a metre has a great deal. */
-    const atRest = await page.locator('body').innerText();
-    const ke0 = /Kinetic energy\s+([-\d.e]+) J/.exec(atRest);
-    check('a pendulum released from rest has no kinetic energy', ke0 && Number(ke0[1]) < 1e-9, ke0 ? ke0[1] : 'not shown');
+    const store = async (name) => Number(await page.locator(`[data-store="${name}"]`).first().getAttribute('data-joules'));
+    const ke0 = await store('kinetic');
+    const total0 = await store('total');
+    check('a pendulum released from rest has no kinetic energy', Math.abs(ke0) < 1e-9, `${ke0}`);
 
     await page.click('button[title="Play"]');
     await page.waitForTimeout(1800);
     await page.click('button[title="Pause"]');
 
-    const running = await page.locator('body').innerText();
-    const ke1 = /Kinetic energy\s+([-\d.e]+) J/.exec(running);
+    const ke1 = await store('kinetic');
     // Falling from 45° on a 2 m rod converts m·g·L(1−cos45°) ≈ 5.7 J at the
     // bottom, so anything above a joule means it is genuinely swinging.
     check(
       'and has plenty once the clock has run',
-      ke1 && Number(ke1[1]) > 1,
-      ke1 ? `${ke1[1]} J` : 'not shown',
+      ke1 > 1,
+      `${ke1} J`,
     );
 
-    const total = /Total\s+([-\d.e]+) J/.exec(running);
-    const drift = /Change since t = 0\s+([-\d.e]+) J/.exec(running);
-    check('the energy readout has a total', !!total, total ? total[1] : 'not shown');
-    check(
-      'energy is conserved to better than a millijoule',
-      drift && Math.abs(Number(drift[1])) < 1e-3,
-      drift ? `${drift[1]} J` : 'not shown',
-    );
+    // m·g·L(1 − cos 45°), with heights measured from the lowest point.
+    const total1 = await store('total');
+    check('the total is what it was given', Math.abs(total0 - 9.81 * 2 * (1 - Math.SQRT1_2)) < 1e-9, `${total0} J`);
+    check('energy is conserved to better than a millijoule', Math.abs(total1 - total0) < 1e-3, `${total1 - total0} J`);
+
+    // A push goes on whichever mass is clicked.
+    await page.click('button[title="Back to the start"]');
+    await page.click('button[data-tool="push"]');
+    const spot = await page.evaluate(() => {
+      const box = document.querySelectorAll('canvas')[0].getBoundingClientRect();
+      return { x: box.left, y: box.top, w: box.width, h: box.height };
+    });
+    // Sweep across until something takes it: where the bob is on screen depends
+    // on the size of the window.
+    let pushed = 0;
+    for (let i = 0; i < 24 && !pushed; i++) {
+      for (let j = 0; j < 14 && !pushed; j++) {
+        await page.mouse.click(spot.x + spot.w * (0.35 + 0.022 * i), spot.y + spot.h * (0.25 + 0.04 * j));
+        pushed = await page.locator('[data-push]').count();
+      }
+    }
+    check('the Push tool puts a push on the mass that is clicked', pushed === 1, `${pushed} pushes`);
+    check('and the energy panel says how much it puts in', /Put in by pushes/.test(await page.locator('body').innerText()));
+    await page.keyboard.press('Control+z');
 
     // The bench must be drawn with square scales, or a circle is an ellipse.
     const square = await page.evaluate(() => {
@@ -350,6 +373,11 @@ function step(label) {
       resAmps && Math.abs(Number(resAmps[1]) * scales[resAmps[2]]) < 1e-9,
       resAmps ? `${resAmps[1]} ${resAmps[2]}A` : 'not shown',
     );
+
+    // Pin the temperature beside the readings, and it is there to be turned.
+    await page.locator('button[title="Keep this beside the readings"]').first().click();
+    await page.waitForTimeout(300);
+    check('a setting can be put beside the readings', (await page.locator('[data-dials] input').count()) === 1);
   }
   await page.screenshot({ path: path.join(SHOT_DIR, '14-circuits-running.png') });
 
@@ -669,6 +697,175 @@ function step(label) {
     check('no error boundary', !/could not start/i.test(cycle));
   }
   await page.screenshot({ path: path.join(SHOT_DIR, '23-thermodynamics.png') });
+
+  step('Magnets and machines');
+  await selectMode(page, 'magnets');
+  await page.waitForTimeout(900);
+  {
+    const text = await page.locator('body').innerText();
+    const pulls = [...text.matchAll(/Push on Magnet \d\s+([\d.]+) ([m]?)N/g)].map((m) => Number(m[1]) * (m[2] ? 1e-3 : 1));
+    check('two magnets push each other equally hard', pulls.length === 2 && pulls[0] > 0.1 && Math.abs(pulls[0] / pulls[1] - 1) < 0.01, pulls.join(' and '));
+    await page.click('button[title="Play"]');
+    await page.waitForTimeout(2600);
+    await page.click('button[title="Pause"]');
+    const after = /Push on Magnet 1\s+([\d.]+) ([m]?)N/.exec(await page.locator('body').innerText());
+    check('let go, they come together', after && Number(after[1]) * (after[2] ? 1e-3 : 1) > 2 * pulls[0], after ? after[0] : 'not shown');
+  }
+  await page.screenshot({ path: path.join(SHOT_DIR, '29-magnets.png') });
+  await selectMode(page, 'machines');
+  await page.waitForTimeout(900);
+  {
+    await page.click('button[title="Play"]');
+    await page.waitForTimeout(3000);
+    await page.click('button[title="Pause"]');
+    const speed = /Speed\s+([\d.]+) turns a second/.exec(await page.locator('body').innerText());
+    check('the motor turns', speed && Number(speed[1]) > 1, speed ? speed[1] : 'not shown');
+    await page.locator('select').first().selectOption('transformer');
+    await page.waitForTimeout(900);
+    const text = await page.locator('body').innerText();
+    const volts = /Voltage out\s+([\d.]+) V/.exec(text);
+    // 400 turns to 200, from 12 V.
+    check('the transformer halves the voltage', volts && Math.abs(Number(volts[1]) - 6) < 0.25, volts ? volts[1] : text.slice(0, 300));
+    check('no error boundary', !/could not start/i.test(text));
+  }
+  await page.screenshot({ path: path.join(SHOT_DIR, '30-machines.png') });
+
+  step('Rays, lenses and colour');
+  await selectMode(page, 'rays');
+  await page.waitForTimeout(900);
+  {
+    const read = async (name) => {
+      const found = new RegExp(`${name}\\s+([\\d.]+)`).exec(await page.locator('body').innerText());
+      return found ? Number(found[1]) : NaN;
+    };
+    const [i, r] = [await read('Angle of incidence'), await read('Angle of refraction')];
+    const ratio = Math.sin((i * Math.PI) / 180) / Math.sin((r * Math.PI) / 180);
+    check('light bends by Snell’s law', Math.abs(ratio - 1.5) < 0.01, `${i}° in, ${r}° inside`);
+    await page.screenshot({ path: path.join(SHOT_DIR, '31-rays.png') });
+    // Turning the ray box has to change the angle it comes in at.
+    await page.locator('canvas').first().click({ position: { x: 5, y: 5 } });
+    await page.click('button[data-tool="screen"]');
+    const area = await page.locator('canvas').first().boundingBox();
+    await page.mouse.click(area.x + area.width * 0.55, area.y + area.height * 0.4);
+    await page.waitForTimeout(300);
+    check('a new piece goes down where it was put, and is selected', /Turned by 0°/i.test(await page.locator('body').innerText()));
+    const fields = page.locator('select').first();
+    await fields.selectOption('lens');
+    await page.waitForTimeout(700);
+    const before = await read('Distance from the lens');
+    check('the lens equation holds', Math.abs(1 / before + 1 / 25 - 1 / 10) < 0.001, `${before} cm`);
+    await fields.selectOption('colour');
+    await page.waitForTimeout(500);
+    await page.click('button[title="Light: green"]');
+    await page.waitForTimeout(300);
+    const surface = await page.locator('button[title="Surface: red"]').getAttribute('aria-pressed');
+    check('the colours can be chosen', surface === 'true' && (await page.locator('button[title="Light: green"]').getAttribute('aria-pressed')) === 'true');
+    await fields.selectOption('earth');
+    await page.waitForTimeout(900);
+    const text = await page.locator('body').innerText();
+    check('S waves lag behind P waves', /S comes later by\s+8 min/.test(text), text.slice(0, 200));
+    check('no error boundary', !/could not start/i.test(text));
+  }
+
+  step('Heating and states of matter');
+  await selectMode(page, 'heat');
+  await page.waitForTimeout(1200);
+  {
+    const body = () => page.locator('body').innerText();
+    const patch = async (name) => Number((new RegExp(`${name}, in 10 × 10\\s+about (\\d+)`).exec(await body()) ?? [])[1]);
+    const [solid, liquid, gas] = [await patch('Solid'), await patch('Liquid'), await patch('Gas')];
+    check('a solid is packed tightest and a gas least', solid >= liquid && liquid > 3 * gas, `${solid}, ${liquid}, ${gas}`);
+    await page.screenshot({ path: path.join(SHOT_DIR, '32-heat.png') });
+    const view = page.locator('select').first();
+    await view.selectOption('box');
+    await page.waitForTimeout(900);
+    await page.click('button[title="Play"]');
+    await page.waitForTimeout(3500);
+    await page.click('button[title="Pause"]');
+    const given = /Heat supplied\s+(\d+) bonds/.exec(await body());
+    check('the heater heats the particles', given && Number(given[1]) > 15, given ? given[0] : 'not shown');
+    await view.selectOption('heater');
+    await page.waitForTimeout(900);
+    await page.click('button[title="Play"]');
+    await page.waitForTimeout(2500);
+    await page.click('button[title="Pause"]');
+    const c = /E ÷ \(m × Δθ\)\s+(\d+) J/.exec(await body());
+    check('energy over mass times rise is the specific heat capacity', c && Number(c[1]) === 900, c ? c[1] : 'not shown');
+    await view.selectOption('earth');
+    await page.waitForTimeout(700);
+    check('the Earth settles near 15 °C', /It will settle at\s+1[45]\.\d °C/.test(await body()));
+    check('no error boundary', !/could not start/i.test(await body()));
+  }
+
+  step('Atoms and nuclei');
+  await selectMode(page, 'nuclear');
+  await page.waitForTimeout(900);
+  {
+    const body = () => page.locator('body').innerText();
+    check('six protons and six neutrons are carbon-12', /Element\s+Carbon/.test(await body()) && /98\.9% of all carbon/.test(await body()));
+    await page.screenshot({ path: path.join(SHOT_DIR, '33-nuclear.png') });
+    const view = page.locator('select').first();
+    await view.selectOption('decay');
+    await page.waitForTimeout(700);
+    await page.click('button[title="Play"]');
+    await page.waitForTimeout(3500);
+    await page.click('button[title="Pause"]');
+    const left = /Left\s+(\d+) of 400/.exec(await body());
+    const gone = /Half-lives gone by\s+([\d.]+)/.exec(await body());
+    const expected = gone ? 400 * 0.5 ** Number(gone[1]) : NaN;
+    check('nuclei decay at random and halve all the same', left && Number(gone[1]) > 0.2 && Math.abs(Number(left[1]) - expected) < 55, left ? `${left[0]}, ${expected.toFixed(0)} expected` : 'not shown');
+    await view.selectOption('chain');
+    await page.waitForTimeout(700);
+    await page.click('button[title="Play"]');
+    await page.waitForTimeout(3500);
+    await page.click('button[title="Pause"]');
+    const split = /Nuclei split\s+(\d+) of/.exec(await body());
+    check('one neutron starts a chain reaction', split && Number(split[1]) > 3, split ? split[0] : 'not shown');
+    await view.selectOption('scatter');
+    await page.waitForTimeout(700);
+    check('an alpha is turned by a gold nucleus', /It is turned\s+9[12]\.\d°/.test(await body()));
+    check('no error boundary', !/could not start/i.test(await body()));
+  }
+
+  step('Ripples and particle waves');
+  await selectMode(page, 'ripples');
+  await page.waitForTimeout(900);
+  {
+    const read = async (name) => Number((new RegExp(`${name}\\s+([\\d.]+)`).exec(await page.locator('body').innerText()) ?? [])[1]);
+    const [f, wave, speed] = [await read('Frequency'), await read('Wavelength'), await read('Speed')];
+    check('speed is frequency times wavelength', Math.abs((f * wave) / speed - 1) < 0.01, `${f} Hz × ${wave} cm, ${speed} cm/s`);
+    await page.click('button[title="Play"]');
+    await page.waitForTimeout(3500);
+    await page.click('button[title="Pause"]');
+    await page.screenshot({ path: path.join(SHOT_DIR, '34-ripples.png') });
+    await page.locator('select').first().selectOption('shaking');
+    await page.waitForTimeout(700);
+    check('sound is longitudinal', /longitudinal/.test(await page.locator('body').innerText()));
+    check('no error boundary', !/could not start/i.test(await page.locator('body').innerText()));
+  }
+
+  step('Moments, pressure and orbits');
+  await selectMode(page, 'forces');
+  await page.waitForTimeout(900);
+  {
+    const body = () => page.locator('body').innerText();
+    check('four newtons at 30 cm balance three at 40', /So it\s+balances/.test(await body()));
+    await page.screenshot({ path: path.join(SHOT_DIR, '35-forces.png') });
+    const view = page.locator('select').first();
+    await view.selectOption('tank');
+    await page.waitForTimeout(600);
+    check('half a metre of water is 4.9 kPa', /Pressure, hρg\s+4\.9 kPa/.test(await body()));
+    await view.selectOption('float');
+    await page.waitForTimeout(600);
+    await page.click('button[title="Play"]');
+    await page.waitForFunction(() => /floats, \d+% under/.test(document.body.innerText), null, { timeout: 30_000 }).catch(() => {});
+    await page.click('button[title="Pause"]');
+    check('wood floats two thirds under', /floats, 65% under/.test(await body()), (/So it\s+(.+)/.exec(await body()) ?? [])[1]);
+    await view.selectOption('orbit');
+    await page.waitForTimeout(600);
+    check('a television satellite takes a day', /One lap\s+2(3\.9|4) hours/.test(await body()));
+    check('no error boundary', !/could not start/i.test(await body()));
+  }
 
   step('Geometry');
   await selectMode(page, 'geometry');

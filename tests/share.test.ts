@@ -45,11 +45,33 @@ describe('share links', () => {
     expect(back.tabs[1].circuits.world).toEqual(project.tabs[1].circuits.world);
   });
 
+  it('leaves out only what opening it puts back', async () => {
+    const project = withTabs(
+      () => makeTab('waves'),
+      () => {
+        // A tab that has been something else keeps what was done there.
+        const tab = makeTab('linear-algebra');
+        tab.circuits = { ...tab.circuits, showCurrent: false };
+        return tab;
+      },
+    );
+    const text = await decodeProject(await encodeProject(project));
+    const sent = JSON.parse(text).tabs as Record<string, unknown>[];
+    expect(sent[0].waves).toBeDefined();
+    expect(sent[0].machines).toBeUndefined();
+    expect(sent[1].linalg).toBeDefined();
+    expect(sent[1].circuits).toBeDefined();
+    const { project: back, warnings } = deserialiseProject(text);
+    expect(warnings).toEqual([]);
+    expect(back.tabs[0].waves).toEqual(project.tabs[0].waves);
+    expect(back.tabs[0].machines).toEqual(project.tabs[0].machines);
+    expect(back.tabs[1].circuits.showCurrent).toBe(false);
+  });
+
   it('compresses far enough to fit in a message', async () => {
     // Five tabs is a realistic piece of work, and every tab carries every
-    // mode's settings — so the raw JSON is large and extremely repetitive,
-    // which is exactly what deflate is good at. Without compression this would
-    // not fit in a URL at all.
+    // mode's settings. A link leaves out the ones never touched, and what is
+    // left is repetitive, which is exactly what deflate is good at.
     const project = withTabs(
       () => makeTab('graphing'),
       () => makeTab('statistics'),
@@ -61,16 +83,9 @@ describe('share links', () => {
     const encoded = (await encodeProject(project)).length;
 
     expect(raw).toBeGreaterThan(20_000);
-    /* Comfortably inside the 30,000-character ceiling the share dialog warns
-     * at, and about a seventh of the raw size.
-     *
-     * The absolute figure creeps up every time a mode is added, because every
-     * tab carries every mode's settings whether it uses them or not — so this
-     * bound is deliberately loose and the ratio below is the assertion that
-     * actually says compression is working. If the absolute number ever gets
-     * close to 30,000, the fix is to stop storing unused mode configs rather
-     * than to raise this again. */
-    expect(encoded).toBeLessThan(12_000);
+    // A long way inside the 30,000 characters the share dialog warns at, and it
+    // no longer creeps up every time a mode is added.
+    expect(encoded).toBeLessThan(6_000);
     expect(encoded / raw).toBeLessThan(0.2);
   });
 

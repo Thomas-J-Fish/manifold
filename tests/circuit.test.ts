@@ -630,10 +630,10 @@ describe('readings are computed the same way everywhere', () => {
     // The steady-state panel takes this path; the over-time chart takes
     // readCircuit. They must not be able to disagree.
     expect(
-      readingValue(netlist.active[i], state.elementVoltage[i], state.elementCurrent[i], 'resistance', 25),
+      readingValue(netlist.active[i], state.elementVoltage[i], state.elementCurrent[i], 'resistance', w),
     ).toBeCloseTo(10000, 6);
     expect(
-      readingValue(netlist.active[i], state.elementVoltage[i], state.elementCurrent[i], 'power', 25),
+      readingValue(netlist.active[i], state.elementVoltage[i], state.elementCurrent[i], 'power', w),
     ).toBeCloseTo(state.elementVoltage[i] * state.elementCurrent[i], 12);
 
     const traj = transient(w, 0.01, 1e-4);

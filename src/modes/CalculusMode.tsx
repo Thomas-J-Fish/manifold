@@ -21,6 +21,7 @@ import { useScope } from '../hooks/useScope';
 import { Plot2D } from '../components/plot/Plot2D';
 import { usePlot2DRef } from '../components/shell/PlotContext';
 import { ParameterPanel } from '../components/panels/ParameterPanel';
+import { AxesPanel } from '../components/panels/AxesPanel';
 import { ViewPanel } from '../components/panels/ViewPanel';
 import { MathField, analyseExpression } from '../components/inputs/MathField';
 import {
@@ -40,6 +41,7 @@ import {
   fmt,
 } from '../components/ui/controls';
 import { IconPlus, IconTrash } from '../components/ui/Icons';
+import { axesOf } from '../plot/axes';
 import type { Layer, PlotScene } from '../plot/scene';
 import { withAlpha } from '../plot/scene';
 
@@ -80,6 +82,7 @@ export function CalculusPanel({ tab }: { tab: TabState }) {
       {cfg.view === 'phase' && <PhasePanel cfg={cfg} />}
 
       <ParameterPanel parameters={tab.parameters} />
+      <AxesPanel tab={tab} />
       <ViewPanel tab={tab} />
     </>
   );
@@ -505,18 +508,19 @@ export function CalculusSurface({ tab }: { tab: TabState }) {
       showAxes: tab.showAxes,
     };
 
+    const named = axesOf(tab.axes);
     switch (cfg.view) {
       case 'analysis':
-        return { ...base, ...analysisScene(cfg, scope, view) };
+        return { ...base, ...analysisScene(cfg, scope, view), ...named };
       case 'riemann':
-        return { ...base, ...riemannScene(cfg, scope, view, tab) };
+        return { ...base, ...riemannScene(cfg, scope, view, tab), ...named };
       case 'taylor':
-        return { ...base, ...taylorScene(cfg, scope, view, tab) };
+        return { ...base, ...taylorScene(cfg, scope, view, tab), ...named };
       case 'slopefield':
-        return { ...base, ...slopeFieldScene(cfg, scope, view) };
+        return { ...base, ...slopeFieldScene(cfg, scope, view), ...named };
       case 'phase':
       default:
-        return { ...base, ...phaseScene(cfg, scope, view) };
+        return { ...base, ...phaseScene(cfg, scope, view), ...named };
     }
     // `playing` and `tMax` are read by the Riemann and Taylor scenes to sweep
     // their parameter; without them here, pausing left the plot stuck on the
@@ -528,6 +532,7 @@ export function CalculusSurface({ tab }: { tab: TabState }) {
     tab.showGrid,
     tab.showMinorGrid,
     tab.showAxes,
+    tab.axes,
     tab.timeline.t,
     tab.timeline.tMax,
     tab.timeline.playing,
